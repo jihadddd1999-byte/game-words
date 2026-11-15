@@ -967,6 +967,19 @@ initStudio();
   /* لما لوحة الرسم تنفتح بنوقّف كل الحركات اللي وراها عشان الرسم يكون أسلس */
   html.art-open *:not(#board-dialog):not(#board-dialog *) { animation-play-state: paused !important; }
   .studio-popup::backdrop { backdrop-filter: none !important; -webkit-backdrop-filter: none !important; background: rgba(0, 0, 0, .94) !important; }
+  html.classic-mode body.dark-mode.bt-gold { --bg1: #07080c; --bg2: #12141c; --panel1: rgba(20,21,30,.96); --panel2: rgba(10,11,16,.98); --paper1: #4a4436; --paper2: #3d392d; --paper3: #302d24; --ink: #eadfc2; --text: #d4d4d4; --muted: #b9ab85; }
+  /* ===== الوضع القديم (أخف): ثيمات اللعبة القديمة + كتاب بسيط بدون المحراب والحركات الزيادة ===== */
+  html.classic-mode #bk-root .bk-stage { background: none; border: 0; box-shadow: none; border-radius: 0; margin: 0; padding-bottom: 0; height: calc(var(--H) + 30px); }
+  html.classic-mode #bk-root .bk-lamp, html.classic-mode #bk-root .bk-shelf { display: none; }
+  html.classic-mode #bk-root .bk-halo { animation: none; opacity: .6; }
+  html.classic-mode #bk-root .bk-sw.on { outline: none; box-shadow: none; }
+  html.classic-mode .lvx.t8, html.classic-mode .lvx.cf_legend, html.classic-mode .lvx.cf_rainbow { animation-timing-function: steps(30, end); }
+  html.classic-mode .lvx.t9, html.classic-mode .lvx.cf_diamond { animation-timing-function: steps(10, end); }
+  html.classic-mode .lvx.cf_flame, html.classic-mode .lvx.cf_neon, html.classic-mode .ng-g_fire, html.classic-mode .ng-s_neon { animation-timing-function: steps(8, end); }
+  html.classic-mode .ng-g_rainbow, html.classic-mode .ng-g_diamond, html.classic-mode .ng-s_sakura, html.classic-mode .ng-s_ocean, html.classic-mode .ng-s_lava, html.classic-mode .ng-s_aurora, html.classic-mode .ng-s_gold, html.classic-mode .ng-s_galaxy { animation-timing-function: steps(40, end); }
+  html.classic-mode .ng-s_eternal { animation-timing-function: steps(40, end), steps(36, end); }
+  html.classic-mode.busy body > :not(dialog):not([popover]):not(script):not(style), html.classic-mode.busy body > :not(dialog):not([popover]):not(script):not(style) *,
+  html.classic-mode.busy body > :not(dialog):not([popover]) *::before, html.classic-mode.busy body > :not(dialog):not([popover]) *::after { animation-play-state: paused !important; }
   `;
   function covTexLayers() { return 'var(--cov-tex), linear-gradient(135deg, var(--cov1), var(--cov2) 60%, var(--cov3))'; }
   const style = document.createElement('style');
@@ -977,9 +990,11 @@ initStudio();
   // ---------- التطبيق ----------
   const listeners = [];
   let cur = null;
+  let classic = false; try { classic = localStorage.getItem('classicThemes') === '1'; } catch (e) {}   // الوضع القديم (أخف)
+  const OLD_THEMES = [{ c: '', l: 'البنفسجي النيون' }, { c: 'theme-violet', l: 'الزجاجي الأزرق' }, { c: 'theme-glass', l: 'الزمردي المظلم' }, { c: 'theme-emerald', l: 'السايبر المظلم' }, { c: 'theme-stealth', l: 'الافتراضي (الذهبي)' }];
   const themeBtn = () => document.getElementById('btn-theme-toggle');
-  function label() { const b = themeBtn(); if (b && cur) { const txt = `🖌️ الثيم: ${cur.n}`; if (b.textContent !== txt) b.textContent = txt; } }
-  function stripOld() { const cl = document.body.classList; OLD_CLS.forEach(c => { if (cl.contains(c)) cl.remove(c); }); }
+  function label() { if (classic) return; const b = themeBtn(); if (b && cur) { const txt = `🖌️ الثيم: ${cur.n}`; if (b.textContent !== txt) b.textContent = txt; } }
+  function stripOld() { if (classic) return; const cl = document.body.classList; OLD_CLS.forEach(c => { if (cl.contains(c)) cl.remove(c); }); }
   function set(id, save = true) {
     const t = BY.get(id) || TH[0];
     cur = t;
@@ -1003,18 +1018,63 @@ initStudio();
   const api = {
     list: TH, emblem,
     get current() { return cur; },
-    set: (id) => set(id),
-    next() { const i = TH.indexOf(cur); set(TH[(i + 1) % TH.length].id); },
+    set: (id) => { if (classic) leaveClassic(); set(id); },
+    next() { if (classic) return; const i = TH.indexOf(cur); set(TH[(i + 1) % TH.length].id); },
     onChange(fn) { listeners.push(fn); if (cur) fn(cur); }
   };
   window.__themes = api;
   set(initial(), false);
 
+  // ---------- 🕰️ زر الرجوع للثيمات القديمة (لمن عنده تعليق): بيحفظ اختياره عند كل لاعب على جهازه ----------
+  function applyOldTheme() {
+    let idx = 0; try { idx = parseInt(localStorage.getItem('customThemeIndex')) || 0; } catch (e) {}
+    const t = OLD_THEMES[idx] || OLD_THEMES[0];
+    const cl = document.body.classList;
+    OLD_CLS.forEach(c => { if (c !== t.c && cl.contains(c)) cl.remove(c); });
+    if (t.c && !cl.contains(t.c)) cl.add(t.c);
+    const b = themeBtn(); if (b) { const txt = `🖌️ الثيم: ${t.l}`; if (b.textContent !== txt) b.textContent = txt; }
+  }
+  function updateClassicBtn() {
+    const cb = document.getElementById('btn-classic-toggle'); if (!cb) return;
+    const txt = classic ? '✨ الرجوع للثيم الجديد' : '🕰️ الثيمات القديمة (أخف)';
+    if (cb.textContent !== txt) cb.textContent = txt;
+    cb.title = classic ? 'ترجع للثيمات التقليدية الجديدة والكتاب المزخرف' : 'ترجع للثيمات القديمة وبتصير اللعبة أخف إذا عندك تعليق (بتنحفظ على جهازك)';
+    cb.setAttribute('aria-pressed', String(classic));
+  }
+  function enterClassic(save = true) {
+    classic = true;
+    if (save) { try { localStorage.setItem('classicThemes', '1'); } catch (e) {} }
+    document.documentElement.classList.add('classic-mode');
+    const b = document.body;
+    [...b.classList].forEach(c => { if (c === 'bt' || c.startsWith('bt-')) b.classList.remove(c); });
+    b.classList.add('bt-gold');                         // ألوان الكتاب الأساسية بس (بدون ستايل الثيمات الجديدة)
+    applyOldTheme();
+    listeners.forEach(fn => { try { fn(BY.get('gold')); } catch (e) {} });
+    updateClassicBtn();
+  }
+  function leaveClassic() {
+    classic = false;
+    try { localStorage.setItem('classicThemes', '0'); } catch (e) {}
+    document.documentElement.classList.remove('classic-mode');
+    set((cur || TH[0]).id, false);
+    updateClassicBtn();
+  }
+  (() => {
+    const tb = themeBtn();
+    if (tb && !document.getElementById('btn-classic-toggle')) {
+      const cb = document.createElement('button');
+      cb.id = 'btn-classic-toggle'; cb.type = 'button'; cb.className = 'btn-main';
+      cb.addEventListener('click', () => { if (classic) leaveClassic(); else enterClassic(); });
+      tb.insertAdjacentElement('afterend', cb);
+    }
+  })();
+  if (classic) enterClassic(false); else updateClassicBtn();
+
   // نص الزر: السكربت القديم اللي بـ index.html بيكتب عليه، فبنرجّع النص الصحيح
   const attach = () => {
     const b = themeBtn(); if (!b || b.dataset.thBound) return; b.dataset.thBound = '1';
     new MutationObserver(label).observe(b, { childList: true, characterData: true, subtree: true });
-    b.addEventListener('click', () => api.next());
+    b.addEventListener('click', () => { if (!classic) api.next(); });
     label();
   };
   attach();
@@ -1024,6 +1084,15 @@ initStudio();
   // لوحة الرسم: لما تنفتح بنوقّف حركات الصفحة اللي وراها (أسلس رسم)
   const bd = document.getElementById('board-dialog');
   if (bd) { const sync = () => document.documentElement.classList.toggle('art-open', bd.hasAttribute('open')); new MutationObserver(sync).observe(bd, { attributes: true, attributeFilter: ['open'] }); sync(); }
+  // الوضع القديم: لما أي نافذة تنفتح بنوقّف حركات الصفحة اللي وراها
+  const busySync = () => {
+    const open = !!document.querySelector('dialog[open], #pg-overlay.pg-open, #apg-overlay.apg-open, .chat-container.open');
+    if (document.documentElement.classList.contains('busy') !== open) document.documentElement.classList.toggle('busy', open);
+  };
+  const busyMo = new MutationObserver(busySync);
+  const watch = () => document.querySelectorAll('dialog, #pg-overlay, #apg-overlay, .chat-container').forEach(el => { if (!el.dataset.busyW) { el.dataset.busyW = '1'; busyMo.observe(el, { attributes: true, attributeFilter: ['open', 'class'] }); } });
+  watch(); document.addEventListener('DOMContentLoaded', () => { watch(); busySync(); });
+  setTimeout(() => { watch(); busySync(); }, 1500);
 })();
 
 /* ==========================================================================
