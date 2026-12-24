@@ -1908,6 +1908,21 @@ socket.on('gate:approved', (d) => {
           </button>
         </div>
         <p class="section-hint" id="adm-notify-count"></p>
+        <div class="global-actions-grid">
+          <button id="adm-notify-show" class="btn-action">
+            <span class="btn-icon">📋</span>
+            <span class="btn-label">عرض الأسماء المحفوظة</span>
+          </button>
+          <button id="adm-notify-clear" class="btn-action">
+            <span class="btn-icon">🗑️</span>
+            <span class="btn-label">مسح كل الأسماء (ريستارت)</span>
+            <span class="tooltip-icon" title="بيحذف كل الأسماء والرسائل المخزّنة. كل لاعب بيرجع ينضاف لما يدخل اللعبة من جديد">❓</span>
+          </button>
+        </div>
+        <div id="adm-notify-names" style="display:none">
+          <input id="adm-notify-search" type="search" class="custom-input" placeholder="🔍 دوّر على اسم..." maxlength="20" autocomplete="off" style="margin:6px 0">
+          <div id="adm-notify-list" style="display:flex;flex-direction:column;gap:5px;max-height:260px;overflow-y:auto"></div>
+        </div>
       </section>`);
   }
   const notifySection = $('notify-section');
@@ -2754,6 +2769,46 @@ socket.on('gate:approved', (d) => {
       logAudit(notifyState.intro ? 'تفعيل رسالة «تم إضافة زر الإشعارات».' : 'إلغاء رسالة «تم إضافة زر الإشعارات» (ما بتظهر لحدا).', 'info');
     };
   }
+  // ---------- إدارة الأسماء: حذف اسم محدد أو مسح الكل ----------
+  const admNotifyShow = $('adm-notify-show'), admNotifyClear = $('adm-notify-clear');
+  const admNotifyNames = $('adm-notify-names'), admNotifySearch = $('adm-notify-search'), admNotifyList = $('adm-notify-list');
+  let notifyNames = [];
+  function renderNotifyNames() {
+    if (!admNotifyList) return;
+    const q = admNotifySearch ? admNotifySearch.value.trim().toLowerCase() : '';
+    admNotifyList.innerHTML = '';
+    const rows = notifyNames.filter(x => !q || x.name.toLowerCase().includes(q));
+    if (!rows.length) { const e = document.createElement('div'); e.className = 'section-hint'; e.textContent = notifyNames.length ? 'ما في اسم بهالشكل.' : 'القائمة فاضية.'; admNotifyList.appendChild(e); return; }
+    rows.forEach(x => {
+      const r = document.createElement('div');
+      r.style.cssText = 'display:flex;align-items:center;gap:8px;padding:6px 10px;border-radius:10px;background:rgba(255,255,255,.06)';
+      const n = document.createElement('span'); n.style.cssText = 'flex:1;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap'; n.textContent = (x.on ? '🟢 ' : '⚪ ') + x.name + (x.pend ? ` ✉️${x.pend}` : '');
+      const d = document.createElement('button'); d.type = 'button'; d.className = 'btn-action'; d.style.cssText = 'padding:4px 10px;min-height:0'; d.textContent = '🗑️ حذف'; d.title = 'حذف هذا الاسم من القائمة';
+      d.onclick = () => {
+        if (!confirm(`حذف الاسم «${x.name}» من قائمة الإشعارات؟`)) return;
+        socket.emit('admin:notify:delete', { id: x.id }, (res) => {
+          if (res && res.ok) { notifyNames = res.list || []; renderNotifyNames(); logAudit(`حذف الاسم «${x.name}» من قائمة الإشعارات.`, 'info'); }
+        });
+      };
+      r.appendChild(n); r.appendChild(d); admNotifyList.appendChild(r);
+    });
+  }
+  function loadNotifyNames() {
+    socket.emit('admin:notify:list', null, (res) => { if (res && res.ok) { notifyNames = res.list || []; renderNotifyNames(); } });
+  }
+  if (admNotifyShow) admNotifyShow.onclick = () => {
+    const open = admNotifyNames.style.display === 'none';
+    admNotifyNames.style.display = open ? '' : 'none';
+    admNotifyShow.querySelector('.btn-label').textContent = open ? 'إخفاء الأسماء' : 'عرض الأسماء المحفوظة';
+    if (open) loadNotifyNames();
+  };
+  if (admNotifySearch) admNotifySearch.oninput = renderNotifyNames;
+  if (admNotifyClear) admNotifyClear.onclick = () => {
+    if (!confirm('متأكد بدك تمسح كل الأسماء المحفوظة بقائمة الإشعارات (مع الرسائل المخزّنة)؟')) return;
+    socket.emit('admin:notify:clear', null, (res) => {
+      if (res && res.ok) { notifyNames = []; renderNotifyNames(); logAudit('مسح كل أسماء قائمة الإشعارات.', 'info'); }
+    });
+  };
   socket.on('admin:notify_state', (d) => {
     if (!d) return;
     notifyState = { enabled: !!d.enabled, intro: !!d.intro, count: d.count || 0 };
