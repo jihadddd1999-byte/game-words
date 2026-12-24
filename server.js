@@ -1467,7 +1467,7 @@ setInterval(() => {
 //   - الرسالة بتوصل فوراً للمتصل، وللغايب بتنحفظ وبتوصله أول ما يفوت (+ تنبيه على جهازه لو فعّله)
 //   - الأدمن الأساسي بيطفي النظام كله أو رسالة الترحيب من لوحة الأدمن
 // ==========================================================================
-const NF_MAX_DIR = 1500, NF_MAX_PEND = 20, NF_PEND_TTL = 14 * 86400e3, NF_MAX_SUBS = 4, NF_MAX_IDS = 10;
+const NF_MAX_DIR = 1500, NF_MAX_PEND = 20, NF_PEND_TTL = 14 * 86400e3, NF_MAX_SUBS = 4;
 const nf = { enabled: true, intro: true, dir: [], vapid: null };
 const nfSockets = new Map();          // socket.id -> socket (عشان نستعمل تأكيد الاستلام ack)
 const nfRate = new Map();             // tokenHash -> أوقات آخر الإرسالات
@@ -1540,7 +1540,10 @@ function nfCleanSub(s) {
 
 const nfNameKey = (n) => String(n || '').normalize('NFKC').toLowerCase().replace(/[\u064B-\u065F\u0640]/g, '').replace(/\s+/g, ' ').trim();
 const nfIpHash = (ip) => ip ? crypto.createHash('sha256').update('nf:' + ip).digest('hex').slice(0, 16) : '';
-const nfByToken = (h) => nf.dir.find(e => e.tokens.includes(h)) || null;
+const nfIpOf = (p) => nfIpHash(normalizeIp(p.ip));
+// الهوية = المتصفح (التوكن) + الـIP معاً: لو واحد منهم اختلف بيعتبره النظام اسم جديد
+const nfByPlayer = (p) => { const ip = nfIpOf(p); return nf.dir.find(e => e.tk === p.tokenHash && e.ip === ip) || null; };
+const nfIsMine = (e, p) => e.tk === p.tokenHash;
 const nfArr = (a) => Array.isArray(a) ? a : [];
 
 function nfSnapshot() { return { enabled: nf.enabled, intro: nf.intro, vapid: nf.vapid, dir: nf.dir }; }
@@ -1549,42 +1552,34 @@ function nfLoad(raw) {
   if (typeof raw.enabled === 'boolean') nf.enabled = raw.enabled;
   if (typeof raw.intro === 'boolean') nf.intro = raw.intro;
   if (raw.vapid && typeof raw.vapid.pub === 'string' && typeof raw.vapid.d === 'string') nf.vapid = { pub: raw.vapid.pub, d: raw.vapid.d };
-  nf.dir = nfArr(raw.dir).filter(e => e && typeof e.id === 'string' && typeof e.name === 'string').slice(0, NF_MAX_DIR).map(e => ({
-    id: e.id.slice(0, 20), name: cleanName(e.name, 20),
-    ips: nfArr(e.ips).filter(x => typeof x === 'string').slice(-NF_MAX_IDS),
-    tokens: nfArr(e.tokens).filter(x => typeof x === 'string').slice(-NF_MAX_IDS),
-    ls: Number(e.ls) || 0,
-    pend: nfArr(e.pend).filter(m => m && typeof m.text === 'string' && typeof m.id === 'string').slice(-NF_MAX_PEND),
-    subs: nfArr(e.subs).map(nfCleanSub).filter(Boolean).slice(-NF_MAX_SUBS)
-  }));
+  const out = [];
+  nfArr(raw.dir).filter(e => e && typeof e.id === 'string' && typeof e.name === 'string').forEach(e => {
+    const clean = {
+      name: cleanName(e.name, 20), ls: Number(e.ls) || 0,
+      pend: nfArr(e.pend).filter(m => m && typeof m.text === 'string' && typeof m.id === 'string').slice(-NF_MAX_PEND),
+      subs: nfArr(e.subs).map(nfCleanSub).filter(Boolean).slice(-NF_MAX_SUBS)
+    };
+    const str = (x) => typeof x === 'string' ? x : '';
+    if (typeof e.tk === 'string') { out.push(Object.assign({ id: e.id.slice(0, 20), tk: e.tk, ip: str(e.ip) }, clean)); return; }
+    // نسخة قديمة (قوائم tokens/ips): بنفصلها لسجل لكل متصفح
+    const toks = nfArr(e.tokens).filter(x => typeof x === 'string'), ips = nfArr(e.ips).filter(x => typeof x === 'string');
+    toks.forEach((t, i) => out.push(Object.assign({ id: i ? crypto.randomBytes(5).toString('hex') : e.id.slice(0, 20), tk: t, ip: ips[i] || ips[0] || '' }, clean, i ? { pend: [], subs: [] } : {})));
+  });
+  nf.dir = out.slice(0, NF_MAX_DIR);
 }
 
-// تسجيل اللاعب بالدليل: بيتطابق بالتوكن (نفس الجهاز) أو بعنوان الـIP أو بنفس الاسم، وإذا انطبق على أكتر من سجل بنوحّدهم (ما في تكرار)
+// تسجيل اللاعب بالدليل بنفس اسمه اللي باللعبة. نفس المتصفح + نفس الـIP = نفس السجل (بيتحدّث اسمه لو غيّره)، وغير هيك = سجل جديد
 function nfRegister(p) {
-  if (!nf.enabled || !p || p.isHiddenFromRoom) return null;
-  const key = nfNameKey(p.name);
-  if (!key) return null;
-  const ipH = nfIpHash(normalizeIp(p.ip));
-  const hit = (x) => x.tokens.includes(p.tokenHash) || (ipH && x.ips.includes(ipH)) || nfNameKey(x.name) === key;
-  let e = nf.dir.find(x => x.tokens.includes(p.tokenHash)) || (ipH && nf.dir.find(x => x.ips.includes(ipH))) || nf.dir.find(x => nfNameKey(x.name) === key);
-  let changed = false;
-  if (!e) { e = { id: crypto.randomBytes(5).toString('hex'), name: p.name, ips: [], tokens: [], ls: 0, pend: [], subs: [] }; nf.dir.push(e); changed = true; }
-  nf.dir.filter(x => x !== e && hit(x)).forEach(d => {
-    d.tokens.forEach(t => { if (!e.tokens.includes(t)) e.tokens.push(t); });
-    d.ips.forEach(t => { if (!e.ips.includes(t)) e.ips.push(t); });
-    d.subs.forEach(s => { if (!e.subs.some(z => z.endpoint === s.endpoint)) e.subs.push(s); });
-    e.pend = e.pend.concat(d.pend).sort((a, b) => a.ts - b.ts).slice(-NF_MAX_PEND);
-    nf.dir.splice(nf.dir.indexOf(d), 1);
-    changed = true;
-  });
+  if (!nf.enabled || !p || p.isHiddenFromRoom || !nfNameKey(p.name)) return null;
+  const ip = nfIpOf(p);
+  let e = nfByPlayer(p), changed = false;
+  if (!e) { e = { id: crypto.randomBytes(5).toString('hex'), name: p.name, tk: p.tokenHash, ip, ls: 0, pend: [], subs: [] }; nf.dir.push(e); changed = true; }
   if (e.name !== p.name) { e.name = p.name; changed = true; }
-  if (!e.tokens.includes(p.tokenHash)) { e.tokens.push(p.tokenHash); changed = true; }
-  if (ipH && !e.ips.includes(ipH)) { e.ips.push(ipH); changed = true; }
-  e.tokens = e.tokens.slice(-NF_MAX_IDS); e.ips = e.ips.slice(-NF_MAX_IDS); e.subs = e.subs.slice(-NF_MAX_SUBS);
   const now = Date.now();
   if (now - e.ls > 6 * 3600e3) { e.ls = now; changed = true; }
   if (nf.dir.length > NF_MAX_DIR) {
-    nf.dir.sort((a, b) => (b.subs.length + b.pend.length ? 1e15 : 0) + b.ls - ((a.subs.length + a.pend.length ? 1e15 : 0) + a.ls));
+    const score = (x) => (x.subs.length + x.pend.length ? 1e15 : 0) + x.ls;
+    nf.dir.sort((a, b) => score(b) - score(a));
     nf.dir.length = NF_MAX_DIR;
   }
   if (changed) savePersisted();
@@ -1593,7 +1588,7 @@ function nfRegister(p) {
 
 function nfOnlineIds() {
   const s = new Set();
-  players.forEach(p => { if (p.isHiddenFromRoom) return; const e = nfByToken(p.tokenHash); if (e) s.add(e.id); });
+  players.forEach(p => { if (p.isHiddenFromRoom) return; const e = nfByPlayer(p); if (e) s.add(e.id); });
   return s;
 }
 const nfStateFor = () => ({ enabled: nf.enabled, intro: nf.intro, vapid: nf.enabled && nf.vapid ? nf.vapid.pub : '' });
@@ -1619,7 +1614,7 @@ function nfQueue(entry, item) {
 // بيرسل لكل أجهزة المستلم المتصلة؛ لو ما في حدا متصل أو ما أكّد أحد الاستلام خلال 4 ثواني بنحفظها ونرسل تنبيه للجهاز
 function nfDeliver(entry, item) {
   const socks = [];
-  players.forEach(p => { if (entry.tokens.includes(p.tokenHash) && nfSockets.get(p.id)) socks.push(nfSockets.get(p.id)); });
+  players.forEach(p => { if (p.tokenHash === entry.tk && nfIpOf(p) === entry.ip && nfSockets.get(p.id)) socks.push(nfSockets.get(p.id)); });
   if (!socks.length) { nfQueue(entry, item); return false; }
   let done = false, left = socks.length;
   const fail = () => { if (!done && --left <= 0) { done = true; nfQueue(entry, item); } };
@@ -2334,9 +2329,9 @@ io.on('connection', (socket) => {
     const p = players.get(socket.id);
     if (!p) return cb({ ok: false, reason: 'noplayer' });
     if (!nf.enabled) return cb({ ok: false, reason: 'disabled' });
-    const me = nfRegister(p) || nfByToken(p.tokenHash);
+    const me = nfByPlayer(p);
     const on = nfOnlineIds();
-    cb({ ok: true, me: me ? me.id : null, list: nf.dir.filter(e => e !== me).map(e => ({ id: e.id, name: e.name, on: on.has(e.id) })) });
+    cb({ ok: true, me: me ? me.id : null, list: nf.dir.filter(e => !nfIsMine(e, p)).map(e => ({ id: e.id, name: e.name, on: on.has(e.id) })) });
   });
 
   socket.on('notify:send', (data, cb) => {
@@ -2347,10 +2342,10 @@ io.on('connection', (socket) => {
     if (p.muted || effFrozen(p)) return reply({ ok: false, reason: 'muted' });
     const text = cleanText(data.text, 200);
     if (!text) return reply({ ok: false, reason: 'empty' });
-    const me = nfRegister(p) || nfByToken(p.tokenHash);
+    const me = nfByPlayer(p);
     const target = typeof data.to === 'string' ? nf.dir.find(e => e.id === data.to) : null;
     if (!target) return reply({ ok: false, reason: 'nouser' });
-    if (me && target === me) return reply({ ok: false, reason: 'self' });
+    if (nfIsMine(target, p)) return reply({ ok: false, reason: 'self' });
     const now = Date.now();
     let arr = (nfRate.get(p.tokenHash) || []).filter(t => now - t < 3600e3);
     if (!isOwner()) {
@@ -2362,7 +2357,7 @@ io.on('connection', (socket) => {
     const show = !!data.show;
     const item = { id: now.toString(36) + crypto.randomBytes(3).toString('hex'), from: show ? p.name : null, fid: show && me ? me.id : null, text, ts: now };
     // سجل المراقبة (للأدمن الأساسي فقط) بيعرف المرسل الحقيقي حتى لو اسمه مخفي عن المستلم
-    logWhisper(p, { tokenHash: target.tokens[0] || target.id, name: target.name }, `🔔 [إشعار${show ? '' : ' - الاسم مخفي'}] ${text}`);
+    logWhisper(p, { tokenHash: target.tk || target.id, name: target.name }, `🔔 [إشعار${show ? '' : ' - الاسم مخفي'}] ${text}`);
     const online = nfDeliver(target, item);
     reply({ ok: true, online, push: !!(nf.vapid && target.subs.length) });
   });
@@ -2372,7 +2367,7 @@ io.on('connection', (socket) => {
     const p = players.get(socket.id);
     if (!p || !nf.enabled) return reply({ ok: false });
     const sub = nfCleanSub(data && data.sub);
-    const me = nfRegister(p) || nfByToken(p.tokenHash);
+    const me = nfByPlayer(p) || nfRegister(p);
     if (!sub || !me) return reply({ ok: false });
     nfSetSub(me, sub);
     reply({ ok: true });
@@ -2380,10 +2375,35 @@ io.on('connection', (socket) => {
 
   socket.on('notify:unsubscribe', (data) => {
     const p = players.get(socket.id);
-    const me = p && nfByToken(p.tokenHash);
+    const me = p && nfByPlayer(p);
     if (!me || !data || typeof data.endpoint !== 'string') return;
     me.subs = me.subs.filter(s => s.endpoint !== data.endpoint);
     savePersisted();
+  });
+
+  // قائمة الأسماء المحفوظة + حذف اسم محدد أو مسح الكل (للأدمن الأساسي فقط)
+  const nfAdminList = () => { const on = nfOnlineIds(); return nf.dir.map(e => ({ id: e.id, name: e.name, on: on.has(e.id), pend: e.pend.length, push: e.subs.length })); };
+  socket.on('admin:notify:list', (_d, cb) => {
+    if (typeof cb !== 'function') return;
+    cb(isOwner() ? { ok: true, list: nfAdminList() } : { ok: false });
+  });
+  socket.on('admin:notify:delete', (data, cb) => {
+    const reply = (r) => { if (typeof cb === 'function') cb(r); };
+    if (!isOwner() || !data) return reply({ ok: false });
+    const i = nf.dir.findIndex(e => e.id === data.id);
+    if (i < 0) return reply({ ok: false });
+    nf.dir.splice(i, 1);
+    savePersisted();
+    emitToOwners('admin:notify_state', nfAdminState());
+    reply({ ok: true, list: nfAdminList() });
+  });
+  socket.on('admin:notify:clear', (_d, cb) => {
+    const reply = (r) => { if (typeof cb === 'function') cb(r); };
+    if (!isOwner()) return reply({ ok: false });
+    nf.dir = [];
+    savePersisted();
+    emitToOwners('admin:notify_state', nfAdminState());
+    reply({ ok: true, list: [] });
   });
 
   socket.on('admin:notify:set', (data) => {
