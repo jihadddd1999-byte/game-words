@@ -1883,6 +1883,38 @@ socket.on('gate:approved', (d) => {
         </div>
       </section>`);
   }
+  // ---------- 🔔 قسم الإشعارات (للأدمن الأساسي فقط) ----------
+  const thunderSectionEl = $('thunder-section');
+  if (thunderSectionEl) {
+    thunderSectionEl.insertAdjacentHTML('afterend', `
+      <section class="admin-section" id="notify-section" style="display:none">
+        <div class="section-header">
+          <div class="section-title">
+            <span class="sec-icon">🔔</span>
+            <h3>نظام الإشعارات</h3>
+          </div>
+        </div>
+        <p class="section-hint">زر «🔔 الإشعارات» جوّا الكتاب: اللاعب بيبعت رسالة لأي اسم محفوظ بالدليل وبتوصله كإشعار. الأخضر = مفعّل، الأحمر = مطفي.</p>
+        <div class="global-actions-grid">
+          <button id="adm-notify-enabled" class="btn-action">
+            <span class="btn-icon">🔔</span>
+            <span class="btn-label">نظام الإشعارات (الزر + الإرسال)</span>
+            <span class="tooltip-icon" title="لما تطفيه بيختفي الزر عند الكل وما بيشتغل أي إرسال ولا بيتسجّل أي اسم جديد، وما بيرجع غير لما ترجع تفعّله">❓</span>
+          </button>
+          <button id="adm-notify-intro" class="btn-action">
+            <span class="btn-icon">📢</span>
+            <span class="btn-label">رسالة «تم إضافة زر الإشعارات»</span>
+            <span class="tooltip-icon" title="الرسالة اللي بتطلع بنص الشاشة للاعب أول مرة (ما بيقدر يسكّرها قبل 5 ثواني). لما تطفيها ما بتظهر لحدا أبداً">❓</span>
+          </button>
+        </div>
+        <p class="section-hint" id="adm-notify-count"></p>
+      </section>`);
+  }
+  const notifySection = $('notify-section');
+  const admNotifyEnabled = $('adm-notify-enabled');
+  const admNotifyIntro = $('adm-notify-intro');
+  const admNotifyCount = $('adm-notify-count');
+  let notifyState = { enabled: true, intro: true, count: 0 };
   const thunderSection = $('thunder-section');
   const admThunderScreen = $('adm-thunder-screen');
   const admThunderSound = $('adm-thunder-sound');
@@ -1993,6 +2025,7 @@ socket.on('gate:approved', (d) => {
     if (auditSection) auditSection.style.display = isOwner ? '' : 'none';
     if (admBtnStealth) admBtnStealth.style.display = isOwner ? '' : 'none';
     if (thunderSection) thunderSection.style.display = isOwner ? '' : 'none';
+    if (notifySection) notifySection.style.display = isOwner ? '' : 'none';
     renderAllowed();
   }
 
@@ -2698,6 +2731,35 @@ socket.on('gate:approved', (d) => {
       }
     };
   }
+  // ---------- 🔔 أزرار الإشعارات ----------
+  function renderNotify() {
+    setLed(admNotifyEnabled, notifyState.enabled);
+    setLed(admNotifyIntro, notifyState.intro);
+    if (admNotifyCount) admNotifyCount.textContent = `عدد الأسماء المحفوظة بالدليل: ${notifyState.count}`;
+  }
+  renderNotify();
+  if (admNotifyEnabled) {
+    admNotifyEnabled.onclick = () => {
+      notifyState.enabled = !notifyState.enabled;
+      renderNotify();
+      emitAdminAction('notify:set', { enabled: notifyState.enabled });
+      logAudit(notifyState.enabled ? 'تفعيل نظام الإشعارات.' : 'إيقاف نظام الإشعارات بالكامل.', 'info');
+    };
+  }
+  if (admNotifyIntro) {
+    admNotifyIntro.onclick = () => {
+      notifyState.intro = !notifyState.intro;
+      renderNotify();
+      emitAdminAction('notify:set', { intro: notifyState.intro });
+      logAudit(notifyState.intro ? 'تفعيل رسالة «تم إضافة زر الإشعارات».' : 'إلغاء رسالة «تم إضافة زر الإشعارات» (ما بتظهر لحدا).', 'info');
+    };
+  }
+  socket.on('admin:notify_state', (d) => {
+    if (!d) return;
+    notifyState = { enabled: !!d.enabled, intro: !!d.intro, count: d.count || 0 };
+    renderNotify();
+  });
+
   socket.on('admin:thunder_state', (d) => {
     if (!d) return;
     thunderState = { screen: !!d.screen, sound: !!d.sound, interval: d.interval || 30 };
@@ -3842,6 +3904,378 @@ socket.on('gate:approved', (d) => {
 })();
 
 // ============================================================
+// 🔔 نظام الإشعارات: زر جوّا الكتاب بيفتح قائمة بأسماء كل اللاعبين اللي دخلوا اللعبة (بدون تكرار)
+// بتختار اسم + بتكتب رسالة + بتختار تظهّر اسمك أو تخفيه، والرسالة بتوصل لجهاز الشخص كإشعار (حتى لو مش متصل)
+// الأدمن الأساسي بيقدر يطفي النظام أو رسالة الترحيب من لوحة الأدمن. ما في أي شغل بالخلفية لحد ما تفتح النافذة.
+// ============================================================
+(() => {
+  const controls = document.querySelector('.controls');
+  if (!controls) return;
+  const LS = (k, v) => { try { if (v === undefined) return localStorage.getItem(k); if (v === null) localStorage.removeItem(k); else localStorage.setItem(k, v); } catch (e) {} return null; };
+  const E = (t, c, h) => { const x = document.createElement(t); if (c) x.className = c; if (h != null) x.textContent = h; return x; };
+
+  // ---------- الزر (جوّا الكتاب) ----------
+  const btn = document.createElement('button');
+  btn.id = 'btn-notify'; btn.type = 'button'; btn.className = 'btn-main';
+  btn.innerHTML = '🔔 الإشعارات<i class="pg-dot"></i>';
+  btn.style.display = 'none';                       // بيظهر لما السيرفر يقول إن النظام شغّال
+  controls.appendChild(btn);
+
+  // ---------- الستايل ----------
+  const st = document.createElement('style');
+  st.textContent = `
+  #nf-overlay, #nf-toast, #nf-intro { --nf-a: var(--foil2, #d9a441); font-family: inherit; direction: rtl; }
+  #nf-overlay, #nf-intro { position: fixed; inset: 0; width: 100vw; height: 100vh; max-width: none; max-height: none; margin: 0; padding: 14px; border: 0; background: rgba(4, 5, 10, .8); display: none; align-items: center; justify-content: center; overflow: hidden; color: #ecebf3; }
+  #nf-overlay { z-index: 10070; } #nf-intro { z-index: 10090; }
+  #nf-overlay:popover-open, #nf-overlay.nf-on, #nf-intro:popover-open, #nf-intro.nf-on { display: flex; }
+  .nf-card { width: min(440px, 100%); max-height: min(90vh, 700px); display: flex; flex-direction: column; border-radius: 20px; overflow: hidden; background: #14161f; border: 1px solid color-mix(in srgb, var(--nf-a) 50%, #000); box-shadow: 0 16px 48px rgba(0,0,0,.6); }
+  .nf-head { display: flex; align-items: center; justify-content: space-between; gap: 8px; padding: 12px 14px; background: #1b1e2b; border-bottom: 1px solid #2a2e44; }
+  .nf-head h3 { margin: 0; font-size: 1.05rem; color: var(--nf-a); }
+  .nf-x { all: unset; cursor: pointer; width: 30px; height: 30px; display: grid; place-items: center; border-radius: 50%; background: #262a3d; color: #ecebf3; font-size: .95rem; }
+  .nf-x:hover { background: #343958; }
+  .nf-tabs { display: flex; gap: 6px; padding: 8px 12px 0; }
+  .nf-tab { all: unset; cursor: pointer; flex: 1; text-align: center; padding: 8px 6px; border-radius: 10px 10px 0 0; font-weight: 700; font-size: .85rem; color: #9aa0b8; background: #181b27; position: relative; }
+  .nf-tab.on { color: #14161f; background: var(--nf-a); }
+  .nf-tab i { font-style: normal; display: none; margin-inline-start: 4px; min-width: 18px; padding: 0 5px; border-radius: 99px; background: #ef4444; color: #fff; font-size: .7rem; line-height: 18px; }
+  .nf-tab i.on { display: inline-block; }
+  .nf-body { flex: 1; min-height: 0; overflow-y: auto; padding: 12px; display: flex; flex-direction: column; gap: 10px; scrollbar-width: thin; }
+  .nf-dev { padding: 9px 11px; border-radius: 12px; background: #1b1e2b; border: 1px dashed #343958; font-size: .8rem; line-height: 1.5; color: #b8bdd4; display: flex; align-items: center; justify-content: space-between; gap: 8px; flex-wrap: wrap; }
+  .nf-btn { all: unset; cursor: pointer; padding: 7px 14px; border-radius: 10px; font-weight: 800; font-size: .82rem; color: #14161f; background: var(--nf-a); text-align: center; }
+  .nf-btn.ghost { color: #ecebf3; background: #262a3d; }
+  .nf-btn:disabled { opacity: .45; cursor: default; }
+  .nf-btn:focus-visible, .nf-x:focus-visible, .nf-tab:focus-visible, .nf-row:focus-visible { outline: 2px solid #fff; outline-offset: 1px; }
+  .nf-search { box-sizing: border-box; width: 100%; padding: 9px 12px; border-radius: 12px; border: 1px solid #343958; background: #0f111a; color: #ecebf3; font: inherit; font-size: .9rem; }
+  .nf-list { display: flex; flex-direction: column; gap: 6px; min-height: 60px; }
+  .nf-row { all: unset; box-sizing: border-box; cursor: pointer; display: flex; align-items: center; gap: 9px; padding: 10px 12px; border-radius: 12px; background: #1d2030; border: 1px solid #2a2e44; }
+  .nf-row:hover { border-color: var(--nf-a); }
+  .nf-row .n { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-weight: 700; }
+  .nf-row .s { font-size: .72rem; color: #8a90aa; }
+  .nf-dot { width: 9px; height: 9px; border-radius: 50%; background: #4b5069; flex: none; }
+  .nf-dot.on { background: #34d399; }
+  .nf-empty { text-align: center; color: #8a90aa; padding: 18px 8px; font-size: .85rem; }
+  .nf-compose { display: flex; flex-direction: column; gap: 9px; }
+  .nf-compose[hidden] { display: none; }
+  .nf-to { display: flex; align-items: center; gap: 8px; font-size: .9rem; }
+  .nf-to b { color: var(--nf-a); }
+  .nf-compose textarea { box-sizing: border-box; width: 100%; min-height: 86px; resize: none; padding: 10px 12px; border-radius: 12px; border: 1px solid #343958; background: #0f111a; color: #ecebf3; font: inherit; font-size: .95rem; }
+  .nf-seg { display: flex; gap: 6px; }
+  .nf-seg button { all: unset; cursor: pointer; flex: 1; text-align: center; padding: 8px 6px; border-radius: 10px; font-size: .8rem; font-weight: 700; color: #b8bdd4; background: #1d2030; border: 1px solid #2a2e44; }
+  .nf-seg button.on { color: var(--nf-a); border-color: var(--nf-a); background: color-mix(in srgb, var(--nf-a) 14%, #14161f); }
+  .nf-row2 { display: flex; align-items: center; justify-content: space-between; gap: 8px; }
+  .nf-count { font-size: .75rem; color: #8a90aa; }
+  .nf-msg { min-height: 1.2em; font-size: .82rem; color: #b8bdd4; }
+  .nf-msg.ok { color: #34d399; } .nf-msg.err { color: #f87171; }
+  .nf-in { padding: 10px 12px; border-radius: 12px; background: #1d2030; border: 1px solid #2a2e44; display: flex; flex-direction: column; gap: 4px; }
+  .nf-in .f { font-size: .78rem; color: var(--nf-a); font-weight: 800; display: flex; justify-content: space-between; gap: 8px; }
+  .nf-in .f span { color: #8a90aa; font-weight: 600; }
+  .nf-in .t { font-size: .92rem; line-height: 1.5; word-break: break-word; white-space: pre-wrap; }
+  .nf-in .a { display: flex; justify-content: flex-end; }
+  #nf-toast { position: fixed; inset: 0 0 auto 0; width: 100%; max-width: none; height: auto; margin: 0; padding: 10px 12px; border: 0; background: transparent; overflow: visible; pointer-events: none; display: none; justify-content: center; z-index: 10080; }
+  #nf-toast:popover-open, #nf-toast.nf-on { display: flex; }
+  .nf-t { pointer-events: auto; width: min(420px, 96vw); box-sizing: border-box; padding: 11px 14px; border-radius: 16px; background: #14161f; color: #ecebf3; border: 1px solid var(--nf-a); box-shadow: 0 10px 30px rgba(0,0,0,.6); display: flex; flex-direction: column; gap: 5px; animation: nfIn .25s ease-out; }
+  @keyframes nfIn { from { opacity: 0; transform: translateY(-14px); } to { opacity: 1; transform: none; } }
+  .nf-t .f { font-size: .8rem; font-weight: 800; color: var(--nf-a); } .nf-t .t { font-size: .93rem; line-height: 1.45; word-break: break-word; max-height: 4.4em; overflow: hidden; }
+  .nf-t .a { display: flex; gap: 6px; justify-content: flex-end; }
+  .nf-ibox { width: min(400px, 100%); box-sizing: border-box; padding: 24px 20px 20px; border-radius: 22px; text-align: center; background: radial-gradient(circle at 50% 0%, color-mix(in srgb, var(--nf-a) 30%, transparent), transparent 62%), #14161f; border: 1px solid var(--nf-a); box-shadow: 0 16px 48px rgba(0,0,0,.65); display: flex; flex-direction: column; gap: 10px; align-items: center; }
+  .nf-ibox .ic { font-size: 2.6rem; line-height: 1; }
+  .nf-ibox h2 { margin: 0; font-size: 1.2rem; color: var(--nf-a); }
+  .nf-ibox p { margin: 0; font-size: .9rem; line-height: 1.7; color: #d4d6e6; }
+  .nf-ibox .nf-btn { min-width: 150px; padding: 10px 18px; font-size: .95rem; }
+  #bk-root .bk-page .btn-main .pg-dot { top: 4px; right: 5px; }
+  @media (prefers-reduced-motion: reduce) { .nf-t { animation: none; } }
+  `;
+  document.head.appendChild(st);
+
+  // ---------- أدوات ----------
+  const show = (el) => { el.classList.add('nf-on'); try { if (el.showPopover && !el.matches(':popover-open')) el.showPopover(); } catch (e) {} };
+  const hide = (el) => { el.classList.remove('nf-on'); try { if (el.hidePopover && el.matches(':popover-open')) el.hidePopover(); } catch (e) {} };
+  const mkTop = (id) => { const d = E('div'); d.id = id; d.setAttribute('popover', 'manual'); document.body.appendChild(d); return d; };
+  const b64uBytes = (s) => { const p = '='.repeat((4 - s.length % 4) % 4); const r = atob((s + p).replace(/-/g, '+').replace(/_/g, '/')); const o = new Uint8Array(r.length); for (let i = 0; i < r.length; i++) o[i] = r.charCodeAt(i); return o; };
+  const reasons = { disabled: 'النظام متوقف حالياً من الأدمن.', muted: 'ما بتقدر تبعت وأنت ممنوع/مجمّد.', empty: 'اكتب رسالة أول.', nouser: 'هذا الاسم مش موجود.', self: 'ما بتقدر تبعت لنفسك 🙂', limit: 'وصلت الحد المسموح بالساعة، جرّب بعدين.', bad: 'صار خطأ، جرّب مرة ثانية.', noplayer: 'لازم تكون داخل اللعبة.' };
+  let S = { enabled: false, intro: false, vapid: '' };
+  let me = null;
+
+  // ---------- الوارد (محفوظ على الجهاز) ----------
+  const loadInbox = () => { try { const a = JSON.parse(LS('nfInbox') || '[]'); return Array.isArray(a) ? a : []; } catch (e) { return []; } };
+  let inbox = loadInbox();
+  let seenTs = Number(LS('nfSeen')) || 0;
+  const unread = () => inbox.filter(m => m.ts > seenTs).length;
+  function paintBadges() {
+    const n = unread();
+    const d = btn.querySelector('.pg-dot'); if (d) d.classList.toggle('on', n > 0);
+    if (ui) { ui.badge.textContent = String(n); ui.badge.classList.toggle('on', n > 0); }
+  }
+
+  // ---------- صوت ----------
+  let actx = null;
+  function beep() {
+    try {
+      const A = window.AudioContext || window.webkitAudioContext; if (!A) return;
+      actx = actx || new A(); if (actx.state === 'suspended') actx.resume();
+      [[880, 0], [1175, .13]].forEach(([f, t]) => {
+        const o = actx.createOscillator(), g = actx.createGain(); o.type = 'sine'; o.frequency.value = f;
+        g.gain.setValueAtTime(.0001, actx.currentTime + t); g.gain.exponentialRampToValueAtTime(.16, actx.currentTime + t + .02); g.gain.exponentialRampToValueAtTime(.0001, actx.currentTime + t + .22);
+        o.connect(g); g.connect(actx.destination); o.start(actx.currentTime + t); o.stop(actx.currentTime + t + .25);
+      });
+    } catch (e) {}
+  }
+
+  // ---------- إشعار الجهاز (لما تكون اللعبة بالخلفية) ----------
+  const devOff = () => LS('nfDevOff') === '1';
+  async function osNotify(title, body, tag) {
+    if (!('Notification' in window) || Notification.permission !== 'granted' || devOff()) return;
+    try {
+      const reg = 'serviceWorker' in navigator ? await navigator.serviceWorker.getRegistration() : null;
+      if (reg && reg.showNotification) { await reg.showNotification(title, { body, tag, renotify: true, dir: 'rtl', lang: 'ar' }); return; }
+    } catch (e) {}
+    try { new Notification(title, { body, tag, dir: 'rtl', lang: 'ar' }); } catch (e) {}
+  }
+  const titleOf = (m) => m.from ? `🔔 رسالة من ${m.from}` : '🔔 رسالة من شخص مجهول';
+
+  // ---------- إشعار داخل اللعبة (توست) ----------
+  let toastEl = null, toastTimer = null;
+  function toast(m, extra) {
+    toastEl = toastEl || mkTop('nf-toast');
+    toastEl.innerHTML = '';
+    const t = E('div', 'nf-t'); t.setAttribute('role', 'status');
+    t.appendChild(E('div', 'f', extra || titleOf(m)));
+    if (m) t.appendChild(E('div', 't', m.text));
+    const a = E('div', 'a');
+    if (m && m.fid) { const r = E('button', 'nf-btn', '↩ رد'); r.type = 'button'; r.onclick = () => { hide(toastEl); openPanel({ to: m.fid, name: m.from }); }; a.appendChild(r); }
+    const o = E('button', 'nf-btn ghost', extra && !m ? 'فتح' : 'إغلاق'); o.type = 'button';
+    o.onclick = () => { hide(toastEl); if (extra && !m) openPanel({ tab: 'inbox' }); };
+    a.appendChild(o); t.appendChild(a); toastEl.appendChild(t);
+    show(toastEl);
+    clearTimeout(toastTimer); toastTimer = setTimeout(() => hide(toastEl), 9000);
+  }
+
+  function receive(m, quiet) {
+    if (!m || typeof m.text !== 'string') return false;
+    m = { id: String(m.id || Date.now()), from: m.from ? String(m.from).slice(0, 20) : null, fid: m.fid ? String(m.fid) : null, text: String(m.text).slice(0, 200), ts: Number(m.ts) || Date.now() };
+    if (inbox.some(x => x.id === m.id)) return false;
+    inbox.unshift(m); inbox = inbox.slice(0, 30);
+    LS('nfInbox', JSON.stringify(inbox));
+    if (ui && ui.pane === 'inbox' && isOpen()) { seenTs = Date.now(); LS('nfSeen', String(seenTs)); }
+    paintBadges(); if (ui) renderInbox();
+    if (!quiet) {
+      beep();
+      if (document.hidden) osNotify(titleOf(m), m.text, 'nf-' + m.id); else toast(m);
+    }
+    return true;
+  }
+  socket.on('notify:incoming', (m, ack) => { if (typeof ack === 'function') ack(true); receive(m); });
+  socket.on('notify:inbox', (arr, ack) => {
+    if (typeof ack === 'function') ack(true);
+    let n = 0; (Array.isArray(arr) ? arr : []).forEach(m => { if (receive(m, true)) n++; });
+    if (n) { beep(); const body = `وصلك ${n === 1 ? 'رسالة' : n + ' رسائل'} وأنت غايب`; if (document.hidden) osNotify('🔔 الإشعارات', body, 'nf-missed'); else toast(null, '📥 ' + body); }
+  });
+
+  // ---------- تنبيهات الجهاز (حتى لو اللعبة مسكّرة) ----------
+  const canPush = () => !!(S.vapid && 'serviceWorker' in navigator && 'PushManager' in window && 'Notification' in window);
+  async function subscribePush() {
+    if (!canPush() || devOff()) return false;
+    const reg = await navigator.serviceWorker.register('/notify-sw.js');
+    await navigator.serviceWorker.ready;
+    const key = b64uBytes(S.vapid);
+    let sub = await reg.pushManager.getSubscription();
+    if (sub) {
+      const cur = sub.options && sub.options.applicationServerKey ? new Uint8Array(sub.options.applicationServerKey) : null;
+      if (!cur || cur.length !== key.length || cur.some((v, i) => v !== key[i])) { try { await sub.unsubscribe(); } catch (e) {} sub = null; }
+    }
+    if (!sub) sub = await reg.pushManager.subscribe({ userVisibleOnly: true, applicationServerKey: key });
+    socket.emit('notify:subscribe', { sub: sub.toJSON() }, () => {});
+    return true;
+  }
+  async function enableDevice() {
+    LS('nfDevOff', null);
+    try {
+      if (!('Notification' in window)) return;
+      let p = Notification.permission;
+      if (p === 'default') p = await Notification.requestPermission();
+      if (p === 'granted') await subscribePush();
+    } catch (e) {}
+    paintDev();
+  }
+  async function disableDevice() {
+    LS('nfDevOff', '1');
+    try {
+      const reg = await navigator.serviceWorker.getRegistration();
+      const sub = reg && await reg.pushManager.getSubscription();
+      if (sub) { socket.emit('notify:unsubscribe', { endpoint: sub.endpoint }); await sub.unsubscribe(); }
+    } catch (e) {}
+    paintDev();
+  }
+
+  // ---------- النافذة ----------
+  let ui = null, ov = null, target = null, showName = true, dirTimer = null, list = [];
+  const isOpen = () => !!(ov && ov.classList.contains('nf-on'));
+  function build() {
+    ov = mkTop('nf-overlay');
+    ov.innerHTML = `
+      <div class="nf-card" role="dialog" aria-modal="true" aria-label="الإشعارات">
+        <div class="nf-head"><h3>🔔 الإشعارات</h3><button class="nf-x" type="button" aria-label="إغلاق">✕</button></div>
+        <div class="nf-tabs"><button class="nf-tab on" data-t="send" type="button">👥 الأسماء</button><button class="nf-tab" data-t="inbox" type="button">📥 الوارد<i></i></button></div>
+        <div class="nf-body">
+          <div data-p="send" class="nf-pane" style="display:contents">
+            <div class="nf-dev"></div>
+            <div class="nf-pick" style="display:contents">
+              <input class="nf-search" type="search" placeholder="🔍 دوّر على اسم..." maxlength="20" autocomplete="off">
+              <div class="nf-list"></div>
+            </div>
+            <div class="nf-compose" hidden>
+              <div class="nf-to"><span>إلى:</span><b></b><button class="nf-btn ghost nf-change" type="button">تغيير</button></div>
+              <textarea maxlength="200" placeholder="اكتب رسالتك اللي رح توصله كإشعار..."></textarea>
+              <div class="nf-seg"><button type="button" data-s="1" class="on">👤 أظهر اسمي</button><button type="button" data-s="0">🕶️ أخفِ اسمي</button></div>
+              <div class="nf-row2"><span class="nf-count">0/200</span><button class="nf-btn nf-send" type="button">إرسال 🔔</button></div>
+              <div class="nf-msg" aria-live="polite"></div>
+            </div>
+          </div>
+          <div data-p="inbox" class="nf-pane" style="display:none"><div class="nf-inlist" style="display:flex;flex-direction:column;gap:8px"></div></div>
+        </div>
+      </div>`;
+    ui = { pane: 'send', badge: ov.querySelector('.nf-tab i'), dev: ov.querySelector('.nf-dev'), search: ov.querySelector('.nf-search'), list: ov.querySelector('.nf-list'),
+      pick: ov.querySelector('.nf-pick'), comp: ov.querySelector('.nf-compose'), to: ov.querySelector('.nf-to b'), ta: ov.querySelector('textarea'), count: ov.querySelector('.nf-count'),
+      send: ov.querySelector('.nf-send'), msg: ov.querySelector('.nf-msg'), inl: ov.querySelector('.nf-inlist') };
+    ov.querySelector('.nf-x').onclick = closePanel;
+    ov.addEventListener('click', (e) => { if (e.target === ov) closePanel(); });
+    ov.addEventListener('keydown', (e) => { if (e.key === 'Escape') closePanel(); });
+    ov.querySelectorAll('.nf-tab').forEach(t => t.onclick = () => setPane(t.dataset.t));
+    ui.search.oninput = renderList;
+    ov.querySelector('.nf-change').onclick = () => { target = null; renderCompose(); };
+    ui.ta.oninput = () => { ui.count.textContent = ui.ta.value.length + '/200'; };
+    ov.querySelectorAll('.nf-seg button').forEach(b => b.onclick = () => { showName = b.dataset.s === '1'; ov.querySelectorAll('.nf-seg button').forEach(x => x.classList.toggle('on', x === b)); });
+    ui.send.onclick = doSend;
+    paintBadges();
+  }
+  function setPane(p) {
+    ui.pane = p;
+    ov.querySelectorAll('.nf-tab').forEach(t => t.classList.toggle('on', t.dataset.t === p));
+    ov.querySelectorAll('.nf-pane').forEach(x => { x.style.display = x.dataset.p === p ? (p === 'send' ? 'contents' : 'block') : 'none'; });
+    if (p === 'inbox') { seenTs = Date.now(); LS('nfSeen', String(seenTs)); paintBadges(); renderInbox(); }
+  }
+  function paintDev() {
+    if (!ui) return;
+    const d = ui.dev; d.innerHTML = '';
+    if (!('Notification' in window)) { d.textContent = '📵 هذا المتصفح ما بيدعم تنبيهات الجهاز (على الآيفون ضيف اللعبة للشاشة الرئيسية أولاً). الرسائل بتوصلك داخل اللعبة.'; return; }
+    const p = Notification.permission;
+    if (p === 'denied') { d.textContent = '🚫 تنبيهات الجهاز محظورة من إعدادات المتصفح. الرسائل بتوصلك داخل اللعبة بس.'; return; }
+    const on = p === 'granted' && !devOff();
+    d.appendChild(E('span', '', on ? (canPush() ? '✅ التنبيهات مفعّلة على جهازك (حتى لو اللعبة مسكّرة)' : '✅ التنبيهات مفعّلة وأنت داخل اللعبة') : '🔕 فعّل التنبيهات عشان توصلك الرسائل على جهازك'));
+    const b = E('button', 'nf-btn' + (on ? ' ghost' : ''), on ? 'إيقاف' : 'تفعيل'); b.type = 'button'; b.onclick = on ? disableDevice : enableDevice; d.appendChild(b);
+  }
+  function renderList() {
+    const q = ui.search.value.trim().toLowerCase(); ui.list.innerHTML = '';
+    const rows = list.filter(x => !q || x.name.toLowerCase().includes(q));
+    if (!rows.length) { ui.list.appendChild(E('div', 'nf-empty', list.length ? 'ما في اسم بهالشكل.' : 'ما في أسماء لسا.')); return; }
+    rows.forEach(x => {
+      const r = E('button', 'nf-row'); r.type = 'button';
+      r.appendChild(E('span', 'nf-dot' + (x.on ? ' on' : '')));
+      r.appendChild(E('span', 'n', x.name));
+      r.appendChild(E('span', 's', x.on ? 'متصل' : 'غير متصل'));
+      r.onclick = () => { target = x; renderCompose(); };
+      ui.list.appendChild(r);
+    });
+  }
+  function renderCompose() {
+    ui.msg.textContent = ''; ui.msg.className = 'nf-msg';
+    ui.comp.hidden = !target; ui.pick.style.display = target ? 'none' : 'contents';
+    if (target) { ui.to.textContent = target.name; ui.ta.focus(); }
+  }
+  function renderInbox() {
+    if (!ui) return;
+    ui.inl.innerHTML = '';
+    if (!inbox.length) { ui.inl.appendChild(E('div', 'nf-empty', 'ما وصلك إشعارات لسا.')); return; }
+    inbox.forEach(m => {
+      const c = E('div', 'nf-in'); const f = E('div', 'f', m.from ? '👤 ' + m.from : '🕶️ شخص مجهول');
+      f.appendChild(E('span', '', new Date(m.ts).toLocaleString('ar-EG', { hour: '2-digit', minute: '2-digit', day: 'numeric', month: 'numeric' })));
+      c.appendChild(f); c.appendChild(E('div', 't', m.text));
+      if (m.fid) { const a = E('div', 'a'); const r = E('button', 'nf-btn ghost', '↩ رد'); r.type = 'button'; r.onclick = () => { setPane('send'); target = { id: m.fid, name: m.from }; renderCompose(); }; a.appendChild(r); c.appendChild(a); }
+      ui.inl.appendChild(c);
+    });
+  }
+  function fetchDir() {
+    socket.emit('notify:dir', null, (r) => {
+      if (!r || !r.ok) { if (ui) { ui.list.innerHTML = ''; ui.list.appendChild(E('div', 'nf-empty', (r && reasons[r.reason]) || 'تعذّر تحميل الأسماء.')); } return; }
+      me = r.me;
+      list = (r.list || []).slice().sort((a, b) => (b.on - a.on) || a.name.localeCompare(b.name, 'ar'));
+      if (target && !list.some(x => x.id === target.id)) target = null;
+      if (ui) { renderList(); if (!target) renderCompose(); }
+    });
+  }
+  function doSend() {
+    const text = ui.ta.value.trim();
+    if (!target || !text) { ui.msg.className = 'nf-msg err'; ui.msg.textContent = reasons.empty; return; }
+    ui.send.disabled = true; ui.msg.className = 'nf-msg'; ui.msg.textContent = 'جاري الإرسال...';
+    let done = false;
+    const t = setTimeout(() => { if (!done) { done = true; ui.send.disabled = false; ui.msg.className = 'nf-msg err'; ui.msg.textContent = 'ما في رد من السيرفر، جرّب مرة ثانية.'; } }, 8000);
+    socket.emit('notify:send', { to: target.id, text, show: showName }, (r) => {
+      if (done) return; done = true; clearTimeout(t); ui.send.disabled = false;
+      if (r && r.ok) {
+        ui.ta.value = ''; ui.count.textContent = '0/200';
+        ui.msg.className = 'nf-msg ok';
+        ui.msg.textContent = r.online ? '✅ انرسلت، وهو متصل هلق.' : (r.push ? '✅ انرسلت، وصله تنبيه على جهازه وبتظهرله لما يفوت.' : '✅ انحفظت، وبتوصله أول ما يفوت اللعبة.');
+      } else {
+        ui.msg.className = 'nf-msg err';
+        ui.msg.textContent = r && r.reason === 'fast' ? `استنى ${r.wait} ثواني وارسل مرة ثانية.` : ((r && reasons[r.reason]) || reasons.bad);
+      }
+    });
+  }
+  function openPanel(opt) {
+    if (!S.enabled) return;
+    if (!ui) build();
+    opt = opt || {};
+    if (opt.to) target = { id: opt.to, name: opt.name || '' };
+    setPane(opt.tab || 'send');
+    paintDev(); renderCompose(); renderInbox();
+    show(ov);
+    fetchDir();
+    clearInterval(dirTimer); dirTimer = setInterval(() => { if (isOpen() && ui.pane === 'send' && !target) fetchDir(); }, 15000);
+  }
+  function closePanel() { if (ov) hide(ov); clearInterval(dirTimer); }
+  btn.addEventListener('click', () => openPanel());
+
+  // ---------- رسالة الترحيب (مرة وحدة لكل جهاز، ولازم تستنى 5 ثواني) ----------
+  let introEl = null, introTimer = null;
+  function maybeIntro() {
+    if (!S.enabled || !S.intro || LS('nfIntroV1') === '1') { if (introEl && !S.intro) closeIntro(false); return; }
+    if (introEl) return;
+    const tryShow = () => {
+      if (!S.enabled || !S.intro) return;
+      if (document.querySelector('dialog[open]')) { setTimeout(tryShow, 700); return; }   // ما بنفتحها فوق نافذة مفتوحة
+      introEl = mkTop('nf-intro');
+      introEl.innerHTML = `<div class="nf-ibox" role="alertdialog" aria-modal="true" aria-label="زر الإشعارات">
+        <div class="ic">🔔</div><h2>تم إضافة زر الإشعارات!</h2>
+        <p>صار فيك تنادي أي لاعب دخل اللعبة وتبعتله رسالة بتوصله كإشعار على جهازه، حتى لو مش متصل هلق.<br>بتختار إذا بدك يشوف اسمك أو تخفيه.<br><b>الزر موجود جوّا الكتاب «🔔 الإشعارات».</b></p>
+        <button class="nf-btn" type="button" disabled>تابع (5)</button></div>`;
+      const b = introEl.querySelector('button'); let n = 5;
+      show(introEl); b.focus();
+      introEl.addEventListener('keydown', (e) => { if (e.key === 'Escape') e.preventDefault(); });
+      introTimer = setInterval(() => { n--; if (n > 0) b.textContent = `تابع (${n})`; else { clearInterval(introTimer); b.disabled = false; b.textContent = 'تمام، فهمت ✔'; b.focus(); } }, 1000);
+      b.onclick = () => { if (!b.disabled) closeIntro(true); };
+    };
+    tryShow();
+  }
+  function closeIntro(seen) {
+    clearInterval(introTimer);
+    if (seen) LS('nfIntroV1', '1');
+    if (introEl) { hide(introEl); introEl.remove(); introEl = null; }
+  }
+
+  // ---------- حالة النظام من السيرفر ----------
+  socket.on('notify:state', (d) => {
+    S = Object.assign({}, S, d || {});
+    btn.style.display = S.enabled ? '' : 'none';
+    document.dispatchEvent(new Event('nf:vis'));
+    if (!S.enabled) { closePanel(); if (toastEl) hide(toastEl); closeIntro(false); }
+    else {
+      maybeIntro(); paintBadges();
+      if ('Notification' in window && Notification.permission === 'granted' && !devOff()) subscribePush().catch(() => {});
+    }
+  });
+  paintBadges();
+})();
+
+// ============================================================
 // 📖 كتاب القائمة: كل أزرار القائمة جوّا كتاب تقليدي (غلاف عليه زر الشات، وبيفتح صفحتين، 4 أزرار بكل صفحة)
 // بنحرّك نفس الأزرار الأصلية جوّا الكتاب (فبتضل كل وظائفها شغالة)، وما بنغيّر شي بباقي اللعبة
 // ============================================================
@@ -3952,6 +4386,11 @@ socket.on('gate:approved', (d) => {
   /* ---- لوحة اختيار الثيم على الصفحة الفاضية ---- */
   #bk-root .bk-swatches { grid-column: 1; display: flex; flex-direction: column; min-height: 0; border: 1px dashed color-mix(in srgb, var(--foil3) 70%, transparent); border-radius: 9px; padding: 4px 5px 5px; background: color-mix(in srgb, var(--paper3) 28%, transparent); }
   #bk-root .bk-swatches b { text-align: center; font-size: .66rem; color: var(--foil3); letter-spacing: .04em; margin-bottom: 3px; }
+  #bk-root .bk-swatches.one { flex-direction: row; align-items: center; gap: 4px; padding: 2px 5px; }
+  #bk-root .bk-swatches.one b { margin: 0; font-size: 0; flex: none; }
+  #bk-root .bk-swatches.one b::before { content: '🖌️'; font-size: .95rem; }
+  #bk-root .bk-swatches.one .bk-swgrid { flex: 1; min-width: 0; align-self: stretch; grid-template-columns: repeat(5, 1fr); grid-template-rows: repeat(2, 1fr); gap: 2px 3px; align-content: stretch; }
+  #bk-root .bk-swatches.one .bk-sw { width: auto; height: 100%; max-width: 100%; max-height: 100%; }
   #bk-root .bk-swgrid { flex: 1; min-height: 0; display: grid; grid-template-columns: repeat(5, 1fr); gap: 3px; align-content: center; justify-items: center; }
   #bk-root .bk-sw { all: unset; box-sizing: border-box; width: 100%; max-width: 30px; aspect-ratio: 1; border-radius: 50%; cursor: pointer; border: 1.5px solid var(--ink); background: linear-gradient(135deg, var(--a) 0 50%, var(--b) 50% 100%); box-shadow: 0 1px 3px rgba(0,0,0,.4); transition: transform .15s; }
   #bk-root .bk-sw:hover { transform: scale(1.12); }
@@ -3992,8 +4431,8 @@ socket.on('gate:approved', (d) => {
     const grid = document.createElement('div'); grid.className = 'bk-grid';
     list.forEach(b => grid.appendChild(b));
     const free = PER - list.length;
-    if (free >= 2 && n === P && window.__themes) {            // آخر صفحة فيها مكان فاضي: بنحط فيها اختيار الثيم بدل الفراغ
-      const sw = document.createElement('div'); sw.className = 'bk-swatches'; sw.style.gridRow = `span ${free}`;
+    if (free >= 1 && n === P && window.__themes) {            // آخر صفحة فيها مكان فاضي: بنحط فيها اختيار الثيم بدل الفراغ
+      const sw = document.createElement('div'); sw.className = 'bk-swatches' + (free === 1 ? ' one' : ''); sw.style.gridRow = `span ${free}`;
       sw.innerHTML = '<b>🖌️ اختر ثيمك</b><div class="bk-swgrid">' + window.__themes.list.map(t => `<button type="button" class="bk-sw" data-th="${t.id}" title="${t.n}" aria-label="${t.n}" style="--a:${t.cov[0]};--b:${t.foil[1]}"></button>`).join('') + '</div>';
       grid.appendChild(sw);
     }
@@ -4110,4 +4549,12 @@ socket.on('gate:approved', (d) => {
   };
   if (window.__themes) window.__themes.onChange(sync);
   window.__bookGoTo = goTo;
+  // لو زر انخفى (مثلاً الأدمن طفّى الإشعارات) بنوسّع/بنصغّر لوحة الثيمات حسب المكان الفاضي
+  const fitSw = () => {
+    const sw = book.querySelector('.bk-swatches'); if (!sw) return;
+    const vis = [...sw.parentElement.querySelectorAll('.btn-main')].filter(b => b.style.display !== 'none').length;
+    const free = Math.max(1, PER - vis);
+    sw.style.gridRow = `span ${free}`; sw.classList.toggle('one', free === 1);
+  };
+  document.addEventListener('nf:vis', fitSw); fitSw();
 })();
