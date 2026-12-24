@@ -2393,4 +2393,363 @@ io.on('connection', (socket) => {
       nf.enabled = data.enabled;
       if (nf.enabled && !was) players.forEach(p => nfRegister(p));   // لما ترجع تفعّله بنسجّل المتواجدين الآن
     }
-    if (typeof data.intro === 'boolean') nf.
+    if (typeof data.intro === 'boolean') nf.intro = data.intro;
+    savePersisted();
+    nfBroadcastState();
+    emitToOwners('admin:notify_state', nfAdminState());
+  });
+
+  // ==========================================
+  // 💬 الشات العادي
+  // ==========================================
+  // ==========================================
+  // 🌟 التقدّم: الحالة، اختيار اللقب/التأثير/الشارات، عجلة الحظ
+  // ==========================================
+  socket.on('progress:get', () => {
+    const player = players.get(socket.id);
+    if (player) socket.emit('progress:state', stateOf(player));
+  });
+
+  socket.on('profile:equip', (data) => {
+    const player = players.get(socket.id);
+    if (!player || !data || typeof data !== 'object') return;
+    const pr = getProg(player);
+    if (typeof data.ti === 'string') {
+      const t = TITLES.find(x => x.id === data.ti);
+      if (data.ti === '' || hasTitle(pr, t)) pr.eq.ti = data.ti;
+    }
+    if (typeof data.gl === 'string') {
+      const g = GLOWS.find(x => x.id === data.gl);
+      if (data.gl === '' || hasGlow(pr, g)) pr.eq.gl = data.gl;
+    }
+    ['nc', 'cf', 'pf', 'cc'].forEach(k => {
+      if (typeof data[k] !== 'string') return;
+      if (data[k] === '') { pr.eq[k] = ''; return; }
+      const it = SHOP_BY.get(data[k]);
+      if (it && it.cat === k && pr.own[it.id]) pr.eq[k] = it.id;
+    });
+    if (Array.isArray(data.bd)) {
+      pr.eq.bd = [...new Set(data.bd.filter(id => typeof id === 'string' && pr.b[id]))].slice(0, 3);
+    }
+    savePersisted();
+    pushProgress(player.tokenHash);
+    updatePlayersList();
+  });
+
+  socket.on('wheel:spin', (_d, cb) => {
+    const reply = (o) => { if (typeof cb === 'function') cb(o); };
+    const player = players.get(socket.id);
+    if (!player) return reply({ ok: false });
+    const pr = getProg(player);
+    const dn = dayNum();
+    if (pr.wd === dn) {
+      if ((pr.inv.ticket || 0) <= 0) return reply({ ok: false, reason: 'used' });
+      pr.inv.ticket -= 1;                                   // لفّة إضافية بتذكرة
+      if (pr.inv.ticket <= 0) delete pr.inv.ticket;
+    } else pr.wd = dn;
+    const index = pickWheel();
+    const z = WHEEL[index];
+    pr.s.sp++;
+    if (z.coins) addCoins(pr, z.coins, true);
+    if (z.xp) addXp(player, pr, z.xp, true);
+    grantBadge(player, pr, 'spin1');
+    if (z.badge) grantBadge(player, pr, z.badge);
+    savePersisted();
+    reply({ ok: true, index, prize: { t: z.t, i: z.i, n: z.n, coins: z.coins || 0, xp: z.xp || 0 } });
+    pushProgress(player.tokenHash);
+  });
+
+  // ---- المتجر ----
+  const EQUIP_SLOT = { ti: 'ti', gl: 'gl', nc: 'nc', cf: 'cf', pf: 'pf', cc: 'cc' };
+  socket.on('store:buy', (data, cb) => {
+    const reply = (o) => { if (typeof cb === 'function') cb(o); };
+    const player = players.get(socket.id);
+    if (!player || !data) return reply({ ok: false, reason: 'none' });
+    const it = SHOP_BY.get(String(data.id));
+    if (!it) return reply({ ok: false, reason: 'none' });
+    const pr = getProg(player);
+    if (it.tr || !(it.p > 0)) return reply({ ok: false, reason: 'nobuy' });
+    if (it.lv && pr.lv < it.lv) return reply({ ok: false, reason: 'level', lv: it.lv });
+    const cons = isConsumable(it);
+    const qty = cons ? Math.max(1, Math.min(Math.floor(Number(data.qty)) || 1, 10)) : 1;
+    if (!cons && pr.own[it.id]) return reply({ ok: false, reason: 'owned' });
+    if (cons && (pr.inv[it.id] || 0) + qty > it.max) return reply({ ok: false, reason: 'max' });
+    const price = priceOf(it) * qty;
+    if (pr.coins < price) return reply({ ok: false, reason: 'coins', need: price });
+    pr.coins -= price;
+    pr.spent += price;
+    giveItem(pr, it.id, qty);
+    if (!cons && EQUIP_SLOT[it.cat]) pr.eq[EQUIP_SLOT[it.cat]] = it.id;       // بيتلبّس مباشرة وبتغيّره من «ملفي»
+    grantBadge(player, pr, 'shop1');
+    if (pr.spent >= 2000) grantBadge(player, pr, 'spend2k');
+    savePersisted();
+    pushProgress(player.tokenHash);
+    updatePlayersList();
+    reply({ ok: true, id: it.id, price, coins: pr.coins });
+  });
+
+  const BOX = [
+    { w: 30, c: 40 }, { w: 25, c: 80 }, { w: 15, c: 150 }, { w: 6, c: 300 }, { w: 2, c: 600 },
+    { w: 12, xp: 100 }, { w: 6, xp: 300 },
+    { w: 8, inv: 'ticket' }, { w: 6, inv: 'shield' }, { w: 5, inv: 'boost_xp' }, { w: 5, inv: 'boost_coin' }, { w: 6, inv: 'dbl' }, { w: 3, inv: 'ice' },
+    { w: 6, cos: 1 }
+  ];
+  const BOX_TOTAL = BOX.reduce((a, x) => a + x.w, 0);
+  function openBox(player, pr) {
+    let r = crypto.randomInt(BOX_TOTAL), z = BOX[0];
+    for (const x of BOX) { r -= x.w; if (r < 0) { z = x; break; } }
+    if (z.cos) {
+      const pool = BUYABLE.filter(x => !pr.own[x.id] && (!x.lv || x.lv <= pr.lv) && x.p <= 900);
+      if (pool.length) { const it = pool[crypto.randomInt(pool.length)]; giveItem(pr, it.id, 1); return { t: `🌟 غرض نادر: ${it.n}`, id: it.id }; }
+      z = { c: 100 };
+    }
+    if (z.c) { addCoins(pr, z.c, true); return { t: `🪙 ${z.c} عملة` }; }
+    if (z.xp) { addXp(player, pr, z.xp, true); return { t: `✨ ${z.xp} خبرة` }; }
+    const it = SHOP_BY.get(z.inv);
+    invAdd(pr, z.inv, 1);
+    return { t: `${it.e} ${it.n}` };
+  }
+
+  socket.on('store:use', (data, cb) => {
+    const reply = (o) => { if (typeof cb === 'function') cb(o); };
+    const player = players.get(socket.id);
+    if (!player || !data) return reply({ ok: false });
+    const it = SHOP_BY.get(String(data.id));
+    if (!it || !isConsumable(it)) return reply({ ok: false, reason: 'none' });
+    const pr = getProg(player);
+    if ((pr.inv[it.id] || 0) <= 0) return reply({ ok: false, reason: 'empty' });
+    const take = () => { pr.inv[it.id] -= 1; if (pr.inv[it.id] <= 0) delete pr.inv[it.id]; };
+    const now = Date.now();
+    let out = { ok: true, id: it.id };
+    if (it.id === 'boost_xp' || it.id === 'boost_coin') {
+      const k = it.id === 'boost_xp' ? 'bxp' : 'bco';
+      pr[k] = Math.max(pr[k], now) + 30 * 60e3;
+      take();
+      out.t = it.id === 'boost_xp' ? '✨ مضاعف الخبرة شغّال 30 دقيقة' : '🪙 مضاعف العملات شغّال 30 دقيقة';
+    } else if (it.id === 'xpbook') {
+      take();
+      addXp(player, pr, 250, true);
+      out.t = '📚 +250 خبرة';
+    } else if (it.id === 'dbl') {
+      if ((pr.da || 0) >= 5) return reply({ ok: false, reason: 'max' });
+      take();
+      pr.da = (pr.da || 0) + 1;
+      out.t = '⚡ إجابتك الصحيحة الجاية بنقطتين';
+    } else if (it.id === 'box') {
+      take();
+      pr.s.bx = (pr.s.bx || 0) + 1;
+      const got = openBox(player, pr);
+      out.t = '🎁 ' + got.t;
+      out.prize = got;
+      if (pr.s.bx >= 10) grantBadge(player, pr, 'box10');
+    } else if (it.id === 'ice') {
+      const tgt = players.get(String(data.target));
+      if (!tgt || tgt.id === player.id || tgt.tokenHash === player.tokenHash) return reply({ ok: false, reason: 'target' });
+      if (tgt.isAdmin || tgt.isHiddenFromRoom) return reply({ ok: false, reason: 'immune' });
+      if ((tgt.iceUntil || 0) > now) return reply({ ok: false, reason: 'already' });
+      if (now - (player.iceAt || 0) < 8000) return reply({ ok: false, reason: 'cooldown' });
+      take();
+      player.iceAt = now;
+      tgt.iceUntil = now + 4000;
+      pushStatus(tgt);
+      setTimeout(() => { if (players.get(tgt.id) === tgt) pushStatus(tgt); }, 4100);
+      emitAll('chatMessage', { system: true, message: `❄️ ${player.name} جمّد ${tgt.name} لمدة 4 ثواني!` });
+      out.t = `❄️ جمّدت ${tgt.name}`;
+    } else {
+      return reply({ ok: false, reason: 'auto' });            // الدرع والتذكرة بيشتغلوا لحالهم
+    }
+    savePersisted();
+    pushProgress(player.tokenHash);
+    updatePlayersList();
+    reply(out);
+  });
+
+  socket.on('profile:view', (data, cb) => {
+    const reply = (o) => { if (typeof cb === 'function') cb(o); };
+    const me = players.get(socket.id);
+    const t = me && data && players.get(String(data.playerId));
+    if (!t || (t.isHiddenFromRoom && !ownerSockets.has(socket.id))) return reply({ ok: false });
+    reply({ ok: true, p: publicProfile(t) });
+  });
+
+  // ---- تحكم الأدمن الأساسي بالإحصائيات والسلاسل (الثانوي ما بقدر) ----
+  const adminProgView = (t) => {
+    const pr = getProg(t);
+    return { id: t.id, name: t.name, lv: pr.lv, xp: pr.xp, coins: pr.coins, streak: streakNow(pr), bs: pr.bs, s: pr.s, score: t.score, wins: t.wins,
+             spent: pr.spent, badges: Object.keys(pr.b), own: Object.keys(pr.own), inv: pr.inv };
+  };
+  const progTarget = (data) => (isOwner() && data ? players.get(String(data.playerId)) : null);
+  const progDone = (t, pr) => { savePersisted(); pushProgress(t.tokenHash); updatePlayersList(); };
+  const clampN = (v, lo, hi) => { v = Math.floor(Number(v)); return Number.isFinite(v) ? Math.min(hi, Math.max(lo, v)) : null; };
+  const setStreak = (t, pr, n) => {
+    pr.streak = n; pr.ld = n > 0 ? dayNum() : -1; pr.bs = Math.max(pr.bs, n);
+    if (n >= 3) grantBadge(t, pr, 'st3');
+    if (n >= 7) grantBadge(t, pr, 'st7');
+    if (n >= 30) grantBadge(t, pr, 'st30');
+  };
+
+  socket.on('admin:prog:get', (data, cb) => {
+    const reply = (o) => { if (typeof cb === 'function') cb(o); };
+    const t = progTarget(data);
+    if (!t) return reply({ ok: false });
+    reply({ ok: true, d: adminProgView(t) });
+  });
+
+  socket.on('admin:prog:set', (data, cb) => {
+    const reply = (o) => { if (typeof cb === 'function') cb(o); };
+    const t = progTarget(data);
+    if (!t || !data.set || typeof data.set !== 'object') return reply({ ok: false });
+    const pr = getProg(t), f = data.set;
+    let v;
+    if ((v = clampN(f.lv, 1, MAX_LEVEL)) !== null) pr.xp = xpForLevel(v);
+    else if ((v = clampN(f.xp, 0, 5e6)) !== null) pr.xp = v;
+    pr.lv = levelInfo(pr.xp).lv;
+    if ((v = clampN(f.coins, 0, 1e9)) !== null) pr.coins = v;
+    if ((v = clampN(f.streak, 0, 3650)) !== null) setStreak(t, pr, v);
+    if ((v = clampN(f.bs, 0, 3650)) !== null) pr.bs = v;
+    [['a', 1e9], ['w', 1e9], ['f', 1e9], ['dc', 1e6], ['sp', 1e6], ['wr', 1e9], ['bt', 99999]].forEach(([k, hi]) => {
+      if ((v = clampN(f[k], 0, hi)) !== null) pr.s[k] = v;
+    });
+    if ((v = clampN(f.score, 0, 1e6)) !== null) { t.score = v; io.to(t.id).emit('updateScore', t.score); }
+    if ((v = clampN(f.wins, 0, 1e6)) !== null) t.wins = v;
+    progDone(t, pr);
+    reply({ ok: true, d: adminProgView(t) });
+  });
+
+  socket.on('admin:prog:streak', (data, cb) => {
+    const reply = (o) => { if (typeof cb === 'function') cb(o); };
+    const t = progTarget(data);
+    if (!t) return reply({ ok: false });
+    const pr = getProg(t);
+    const cur = streakNow(pr);
+    let n = null;
+    if (data.set !== undefined) n = clampN(data.set, 0, 3650);
+    else if (data.add !== undefined) { const a = clampN(data.add, -3650, 3650); if (a !== null) n = Math.min(3650, Math.max(0, cur + a)); }
+    if (n === null) return reply({ ok: false });
+    setStreak(t, pr, n);
+    progDone(t, pr);
+    reply({ ok: true, d: adminProgView(t) });
+  });
+
+  socket.on('admin:prog:grant', (data, cb) => {
+    const reply = (o) => { if (typeof cb === 'function') cb(o); };
+    const t = progTarget(data);
+    if (!t) return reply({ ok: false });
+    const pr = getProg(t), id = String(data.id), give = data.give !== false;
+    if (data.kind === 'badge') {
+      if (!BADGES.some(b => b.id === id)) return reply({ ok: false });
+      if (give) grantBadge(t, pr, id);
+      else { delete pr.b[id]; if (Array.isArray(pr.eq.bd)) pr.eq.bd = pr.eq.bd.filter(x => x !== id); }
+    } else if (data.kind === 'item') {
+      const it = SHOP_BY.get(id);
+      if (!it) return reply({ ok: false });
+      const qty = clampN(data.qty, 1, 99) || 1;
+      if (isConsumable(it)) {
+        if (give) invAdd(pr, id, qty);
+        else { pr.inv[id] = Math.max(0, (pr.inv[id] || 0) - qty); if (!pr.inv[id]) delete pr.inv[id]; }
+      } else if (give) pr.own[id] = pr.own[id] || Date.now();
+      else { delete pr.own[id]; Object.keys(pr.eq).forEach(k => { if (pr.eq[k] === id) pr.eq[k] = ''; }); }
+    } else return reply({ ok: false });
+    progDone(t, pr);
+    reply({ ok: true, d: adminProgView(t) });
+  });
+
+  socket.on('admin:prog:reset', (data, cb) => {
+    const reply = (o) => { if (typeof cb === 'function') cb(o); };
+    const t = progTarget(data);
+    if (!t) return reply({ ok: false });
+    progress.set(t.tokenHash, newProg());
+    const pr = getProg(t);
+    progDone(t, pr);
+    reply({ ok: true, d: adminProgView(t) });
+  });
+
+  socket.on('sendMessage', (msg) => {
+    const player = players.get(socket.id);
+    if (!player || typeof msg !== 'string') return;
+    if (effFrozen(player)) return;
+
+    if (effMuted(player)) {
+      socket.emit('chatMessage', {
+        system: true,
+        message: (roomState.isMutedAll && !player.muted)
+          ? '🔇 الشات مقفل حالياً، الأدمن فقط يستطيع الكتابة.'
+          : '🔇 أنت ممنوع من الكتابة في الشات.'
+      });
+      return;
+    }
+
+    const message = escapeChat(msg.trim().substring(0, 10000));
+    if (!message) return;
+
+    const label = adminLabel(player);
+    let displayName = player.name;
+    if (label) {
+      displayName = `${label} ${player.name}`;
+    }
+
+    emitAll('chatMessage', { name: displayName, message, system: false, color: player.color, fx: fxOf(player), rawName: player.name, meta: metaOf(player) });
+    onChat(player, message);
+  });
+
+  // ==========================================
+  // 🚪 الانفصال
+  // ==========================================
+  socket.on('disconnect', () => {
+    nfSockets.delete(socket.id);
+    const g = gated.get(socket.id);
+    if (g) {
+      gated.delete(socket.id);
+      if (g.requested) emitToOwners('admin:request_cancelled', { requestId: socket.id });
+    }
+    if (pendingAdminApprovals.delete(socket.id)) {
+      emitToOwners('admin:request_cancelled', { requestId: socket.id });
+    }
+    whisperLinks.forEach(k => { if (k.split('|').includes(socket.id)) whisperLinks.delete(k); });
+
+    const player = players.get(socket.id);
+    if (player) removePlayer(player, true);
+
+    authenticatedAdmins.delete(socket.id);
+    ownerSockets.delete(socket.id);
+    allowedMuteBypass.delete(socket.id);
+    updatePlayersList();
+
+    if (players.size === 0) {
+      if (sudden) endSuddenDeath(null, true);
+      roomState.currentWord = '';
+      if (wordTimer) {
+        clearTimeout(wordTimer);
+        wordTimer = null;
+      }
+    }
+
+    reevaluateGated();
+  });
+});
+
+app.get('/ping', (req, res) => res.status(200).send('alive'));
+
+// يعرضلك عنوان الـ IP تاعك (افتح /my-ip من جهازك وحطه بمتغير OWNER_IP في Render)
+app.get('/my-ip', (req, res) => {
+  const fwd = req.headers['x-forwarded-for'];
+  const ip = normalizeIp(fwd ? fwd.split(',')[0].trim() : req.socket.remoteAddress);
+  res.type('text/plain').send(`عنوان IP تاعك: ${ip}`);
+});
+
+async function start() {
+  await loadPersisted();
+  if (!nf.vapid) { nfEnsureKeys(); if (nf.vapid) savePersisted(); }
+  scheduleThunder();
+  setInterval(presenceTick, 30000);
+  server.listen(PORT, () => console.log(`🚀 Server running successfully on port: ${PORT}`));
+}
+start();
+
+// لما Render يسكّر السيرفر بنحفظ كل شي قبل ما يطفي
+async function shutdown() {
+  try { await flushPersisted(); } catch (e) {}
+  process.exit(0);
+}
+process.on('SIGTERM', shutdown);
+process.on('SIGINT', shutdown);
