@@ -1376,6 +1376,7 @@ function joinGame(socket, ident) {
   updatePlayersList();
   gamesHub.onJoin(socket, player);
   nfOnJoin(socket, player);
+  wtOnJoin(socket, player);
   if (owner) reevaluateGated();
 }
 
@@ -1597,7 +1598,7 @@ function nfBroadcastState() { players.forEach(p => io.to(p.id).emit('notify:stat
 
 function nfPush(entry, item) {
   if (!nf.vapid || !entry.subs.length || typeof crypto.hkdfSync !== 'function') return;
-  const payload = JSON.stringify({ t: item.from ? `🔔 رسالة من ${item.from}` : '🔔 رسالة من شخص مجهول', b: item.text, tag: 'nf-' + item.id, u: '/' });
+  const payload = JSON.stringify({ t: item.title || (item.from ? `🔔 رسالة من ${item.from}` : '🔔 رسالة من شخص مجهول'), b: item.text, tag: 'nf-' + item.id, u: '/' });
   entry.subs.slice().forEach(async (sub) => {
     try {
       const code = await nfPostPush(sub, payload);
@@ -1670,6 +1671,58 @@ app.get('/notify-sw.js', (req, res) => {
   res.set({ 'Content-Type': 'application/javascript; charset=utf-8', 'Cache-Control': 'no-cache', 'Service-Worker-Allowed': '/' });
   res.send(NF_SW);
 });
+
+// ==========================================================================
+// 📺 المشاهدة: غرف مشاهدة يوتيوب (3 غرف كحد أقصى، لكل غرفة فيديو واحد)
+//   - صاحب الغرفة بيتحكم بالتشغيل والإيقاف والتقديم والباقي بيتابعوا معه بنفس اللحظة
+//   - صاحب الغرفة بيطرد أي حدا أو بيسكّر الغرفة، والشات جوّاها خاص بأعضائها بس
+//   - الغرفة بتتسكّر لحالها إذا صاحبها طلع وما رجع خلال 30 ثانية
+// ==========================================================================
+const WT_MAX_ROOMS = 3, WT_GRACE = 30000, WT_CHAT_KEEP = 40, WT_MAX_MEMBERS = 60;
+const wtRooms = new Map();            // id -> غرفة
+const wtOf = new Map();               // socket.id -> id الغرفة
+const wtLast = new Map();             // `${نوع}:${tokenHash}` -> آخر وقت (حماية من الإزعاج)
+const wtVid = (v) => /^[A-Za-z0-9_-]{11}$/.test(String(v || '')) ? String(v) : null;
+const wtMid = (tk) => crypto.createHash('sha1').update('wt:' + tk).digest('hex').slice(0, 8);
+const wtNum = (n, max) => { n = Number(n); return Number.isFinite(n) ? Math.min(Math.max(n, 0), max) : 0; };
+function wtNow(r) { const s = r.state; return Math.max(0, s.t + (s.playing ? (Date.now() - s.at) / 1000 : 0)); }
+function wtCount(r) { return new Set([...r.members.values()].map(m => m.tk)).size; }
+function wtPub(r) { return { id: r.id, owner: r.ownerName, om: wtMid(r.tk), vid: r.vid, title: r.title, n: wtCount(r) }; }
+function wtMembers(r) { const seen = new Map(); r.members.forEach(m => { if (!seen.has(m.tk)) seen.set(m.tk, { mid: wtMid(m.tk), name: m.name, own: m.tk === r.tk }); }); return [...seen.values()]; }
+function wtEmit(r, ev, data, exceptSid) { r.members.forEach((m, sid) => { if (sid !== exceptSid) io.to(sid).emit(ev, data); }); }
+function wtRoomsFor(p) { return { me: wtMid(p.tokenHash), list: [...wtRooms.values()].map(wtPub), max: WT_MAX_ROOMS }; }
+function wtBroadcastRooms() { players.forEach(p => io.to(p.id).emit('watch:rooms', wtRoomsFor(p))); }
+function wtSendMembers(r) { wtEmit(r, 'watch:members', { n: wtCount(r), list: wtMembers(r) }); }
+function wtClose(r, reason) {
+  if (!wtRooms.has(r.id)) return;
+  clearTimeout(r.timer);
+  wtRooms.delete(r.id);
+  r.members.forEach((m, sid) => { wtOf.delete(sid); io.to(sid).emit('watch:closed', { reason }); });
+  r.members.clear();
+  wtBroadcastRooms();
+}
+function wtRemove(sid) {
+  const rid = wtOf.get(sid); if (!rid) return;
+  wtOf.delete(sid);
+  const r = wtRooms.get(rid); if (!r) return;
+  const m = r.members.get(sid); r.members.delete(sid);
+  if (m && m.tk === r.tk && ![...r.members.values()].some(x => x.tk === r.tk)) {
+    clearTimeout(r.timer);
+    r.timer = setTimeout(() => wtClose(r, 'owner_left'), WT_GRACE);
+  }
+  wtSendMembers(r); wtBroadcastRooms();
+}
+function wtAnnounce(r, p) {
+  players.forEach(q => { if (q.id !== p.id && q.tokenHash !== p.tokenHash) io.to(q.id).emit('watch:announce', { id: r.id, owner: r.ownerName, vid: r.vid, title: r.title }); });
+  // تنبيه الجهاز للغايبين (اللي فعّلوا تنبيهات الجهاز بنظام الإشعارات)
+  if (nf.enabled && nf.vapid) {
+    const onlineTk = new Set([...players.values()].map(q => q.tokenHash));
+    nf.dir.forEach(e => { if (e.subs.length && !onlineTk.has(e.tk) && e.tk !== p.tokenHash) nfPush(e, { id: 'w' + r.id, from: null, title: `📺 ${r.ownerName} فتح غرفة مشاهدة`, text: 'تعال شاهد معه!' }); });
+  }
+}
+function wtOnJoin(socket, p) {
+  socket.emit('watch:rooms', wtRoomsFor(p));      // صاحب الغرفة لو رجع بيشوفها بالقائمة وبيفتحها خلال 30 ثانية
+}
 
 // 🎮 الألعاب المتنوعة (شطرنج وإكس أو) في ملف مستقل: games-server.js
 let gamesHub;
@@ -2323,6 +2376,106 @@ io.on('connection', (socket) => {
   // 🔔 الإشعارات (دليل الأسماء + إرسال رسالة + تنبيه الجهاز)
   // ==========================================
   nfSockets.set(socket.id, socket);
+  // ==========================================
+  // 📺 المشاهدة (غرف يوتيوب)
+  // ==========================================
+  const wtPlayer = () => players.get(socket.id);
+  const wtRoomOf = () => { const id = wtOf.get(socket.id); return id ? wtRooms.get(id) : null; };
+  const wtThrottle = (kind, ms) => { const p = wtPlayer(); const k = kind + ':' + p.tokenHash; const now = Date.now(); if (now - (wtLast.get(k) || 0) < ms) return true; wtLast.set(k, now); return false; };
+
+  socket.on('watch:rooms', (_d, cb) => {
+    const p = wtPlayer();
+    if (typeof cb === 'function') cb(p ? wtRoomsFor(p) : { me: '', list: [], max: WT_MAX_ROOMS });
+  });
+
+  socket.on('watch:create', (data, cb) => {
+    const reply = (r) => { if (typeof cb === 'function') cb(r); };
+    const p = wtPlayer();
+    if (!p || !data || typeof data !== 'object') return reply({ ok: false, reason: 'bad' });
+    if (effFrozen(p)) return reply({ ok: false, reason: 'muted' });
+    const vid = wtVid(data.vid);
+    if (!vid) return reply({ ok: false, reason: 'badvid' });
+    if ([...wtRooms.values()].some(x => x.tk === p.tokenHash)) return reply({ ok: false, reason: 'have' });
+    if (wtRooms.size >= WT_MAX_ROOMS) return reply({ ok: false, reason: 'full' });
+    if (wtThrottle('create', 3000)) return reply({ ok: false, reason: 'fast' });
+    wtRemove(socket.id);
+    const r = { id: crypto.randomBytes(4).toString('hex'), tk: p.tokenHash, ownerName: p.name, vid, title: cleanText(data.title, 80) || '',
+      state: { t: wtNum(data.t, 86400), playing: !!data.playing, at: Date.now() }, members: new Map(), banned: new Set(), chat: [], timer: null };
+    r.members.set(socket.id, { tk: p.tokenHash, name: p.name });
+    wtRooms.set(r.id, r); wtOf.set(socket.id, r.id);
+    wtAnnounce(r, p); wtBroadcastRooms();
+    reply({ ok: true, room: wtPub(r), owner: true, members: wtMembers(r) });
+  });
+
+  socket.on('watch:join', (data, cb) => {
+    const reply = (r) => { if (typeof cb === 'function') cb(r); };
+    const p = wtPlayer();
+    if (!p || !data) return reply({ ok: false, reason: 'bad' });
+    const r = wtRooms.get(String(data.id || ''));
+    if (!r) return reply({ ok: false, reason: 'gone' });
+    if (r.banned.has(p.tokenHash)) return reply({ ok: false, reason: 'banned' });
+    if (wtOf.get(socket.id) !== r.id) {
+      if (r.members.size >= WT_MAX_MEMBERS) return reply({ ok: false, reason: 'crowd' });
+      wtRemove(socket.id);
+      r.members.set(socket.id, { tk: p.tokenHash, name: p.name }); wtOf.set(socket.id, r.id);
+      if (p.tokenHash === r.tk) { clearTimeout(r.timer); r.ownerName = p.name; }
+    }
+    wtSendMembers(r); wtBroadcastRooms();
+    reply({ ok: true, room: wtPub(r), owner: p.tokenHash === r.tk, t: wtNow(r), playing: r.state.playing, chat: r.chat.slice(-30), members: wtMembers(r) });
+  });
+
+  socket.on('watch:leave', () => { if (wtPlayer()) wtRemove(socket.id); });
+
+  socket.on('watch:close', (data, cb) => {
+    const reply = (r) => { if (typeof cb === 'function') cb(r); };
+    const p = wtPlayer(); if (!p) return reply({ ok: false });
+    const r = (data && data.id ? wtRooms.get(String(data.id)) : null) || wtRoomOf();
+    if (!r || (r.tk !== p.tokenHash && !isOwner())) return reply({ ok: false });
+    wtClose(r, r.tk === p.tokenHash ? 'closed' : 'admin');
+    reply({ ok: true });
+  });
+
+  socket.on('watch:kick', (data) => {
+    const p = wtPlayer(); const r = wtRoomOf();
+    if (!p || !r || !data || (r.tk !== p.tokenHash && !isOwner())) return;
+    r.members.forEach((m, sid) => {
+      if (m.tk !== r.tk && wtMid(m.tk) === data.mid) { r.banned.add(m.tk); r.members.delete(sid); wtOf.delete(sid); io.to(sid).emit('watch:kicked', {}); }
+    });
+    wtSendMembers(r); wtBroadcastRooms();
+  });
+
+  socket.on('watch:state', (data) => {
+    const p = wtPlayer(); const r = wtRoomOf();
+    if (!p || !r || r.tk !== p.tokenHash || !data) return;
+    r.state = { t: wtNum(data.t, 86400), playing: !!data.playing, at: Date.now() };
+    wtEmit(r, 'watch:state', { t: r.state.t, playing: r.state.playing }, socket.id);
+  });
+
+  socket.on('watch:video', (data) => {
+    const p = wtPlayer(); const r = wtRoomOf(); const vid = data && wtVid(data.vid);
+    if (!p || !r || r.tk !== p.tokenHash || !vid) return;
+    r.vid = vid; r.title = ''; r.state = { t: 0, playing: true, at: Date.now() };
+    wtEmit(r, 'watch:video', { vid }, socket.id);
+    wtBroadcastRooms();
+  });
+
+  socket.on('watch:meta', (data) => {
+    const p = wtPlayer(); const r = wtRoomOf();
+    if (!p || !r || r.tk !== p.tokenHash || !data) return;
+    const t = cleanText(data.title, 80);
+    if (t && t !== r.title) { r.title = t; wtBroadcastRooms(); }
+  });
+
+  socket.on('watch:chat', (data) => {
+    const p = wtPlayer(); const r = wtRoomOf();
+    if (!p || !r || !data || p.muted || effFrozen(p)) return;
+    const text = cleanText(data.text, 200);
+    if (!text || wtThrottle('chat', 800)) return;
+    const msg = { mid: wtMid(p.tokenHash), from: p.name, text, ts: Date.now() };
+    r.chat.push(msg); if (r.chat.length > WT_CHAT_KEEP) r.chat.shift();
+    wtEmit(r, 'watch:chat', msg);
+  });
+
 
   socket.on('notify:dir', (_d, cb) => {
     if (typeof cb !== 'function') return;
@@ -2717,6 +2870,7 @@ io.on('connection', (socket) => {
   // ==========================================
   socket.on('disconnect', () => {
     nfSockets.delete(socket.id);
+    wtRemove(socket.id);
     const g = gated.get(socket.id);
     if (g) {
       gated.delete(socket.id);
