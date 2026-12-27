@@ -1749,6 +1749,7 @@ socket.on('gate:approved', (d) => {
   // ---------- الحالة المحلية ----------
   let isAdminAuthenticated = false;
   let isOwner = false;
+  window.__isOwner = () => isOwner;
   let vipEntry = false; // الـ VIP بيدخل لوحة الأدمن بدون كلمة سر
   let activePlayersList = [];
   let roomStateLocal = {};
@@ -4288,6 +4289,7 @@ socket.on('gate:approved', (d) => {
   }
   function closePanel() { if (ov) hide(ov); clearInterval(dirTimer); }
   btn.addEventListener('click', () => openPanel());
+  window.__nfBeep = beep; window.__nfOs = osNotify;
 
   // ---------- رسالة الترحيب (مرة وحدة لكل جهاز، ولازم تستنى 5 ثواني) ----------
   let introEl = null, introTimer = null;
@@ -4328,6 +4330,503 @@ socket.on('gate:approved', (d) => {
     }
   });
   paintBadges();
+})();
+
+// ============================================================
+// 📺 زر المشاهدة: بتحط رابط يوتيوب وبتشاهد لحالك، أو بتفتح غرفة للجميع (أقصى 3 غرف) وصاحب الغرفة بيتحكم والباقي بيتابعوا معه
+// جوّا الغرفة شات خاص بالموجودين فيها بس. ما بيشتغل ولا بيحمّل أي شي لحد ما تكبس الزر.
+// ============================================================
+(() => {
+  const controls = document.querySelector('.controls');
+  if (!controls) return;
+  const LS = (k, v) => { try { if (v === undefined) return localStorage.getItem(k); if (v === null) localStorage.removeItem(k); else localStorage.setItem(k, v); } catch (e) {} return null; };
+  const E = (t, c, h) => { const x = document.createElement(t); if (c) x.className = c; if (h != null) x.textContent = h; return x; };
+  const show = (el) => { el.classList.add('wt-on'); try { if (el.showPopover && !el.matches(':popover-open')) el.showPopover(); } catch (e) {} };
+  const hide = (el) => { el.classList.remove('wt-on'); try { if (el.hidePopover && el.matches(':popover-open')) el.hidePopover(); } catch (e) {} };
+  const mkTop = (id) => { const d = E('div'); d.id = id; d.setAttribute('popover', 'manual'); document.body.appendChild(d); return d; };
+
+  const btn = document.createElement('button');
+  btn.id = 'btn-watch'; btn.type = 'button'; btn.className = 'btn-main'; btn.textContent = '📺 المشاهدة';
+  controls.appendChild(btn);
+
+  const css = document.createElement('style');
+  css.textContent = `
+  #wt-root, #wt-toast { --wt-bg: #0b1018; --wt-card: rgba(255,255,255,.045); --wt-line: rgba(255,255,255,.09); --wt-tx: #dde5f0; --wt-mut: #8e9bb0; --wt-acc: #8ad3c8; --wt-acc2: #f1c97a; --wt-live: #ef8b7a; font-family: inherit; direction: rtl; color: var(--wt-tx); }
+  #wt-root { position: fixed; inset: 0; width: 100vw; height: 100vh; height: 100dvh; max-width: none; max-height: none; margin: 0; padding: 0; border: 0; overflow: hidden; display: none; z-index: 10060; background: radial-gradient(120% 75% at 50% -8%, #1b2a45 0%, #101826 45%, var(--wt-bg) 100%); }
+  #wt-root:popover-open, #wt-root.wt-on { display: block; animation: wtFade .25s ease-out; }
+  @keyframes wtFade { from { opacity: 0; } to { opacity: 1; } }
+  html.wt-open body > *:not(#wt-root):not(#wt-toast) * { animation-play-state: paused !important; }
+  .wt-view { position: absolute; inset: 0; display: flex; flex-direction: column; gap: 12px; padding: 14px; overflow-y: auto; box-sizing: border-box; scrollbar-width: thin; scrollbar-color: #2a3550 transparent; }
+  .wt-view[hidden] { display: none; }
+  .wt-in { animation: wtRise .6s .55s both cubic-bezier(.2,.7,.2,1); }
+  @keyframes wtRise { from { opacity: 0; transform: translateY(16px) scale(.98); } to { opacity: 1; transform: none; } }
+  .wt-hd { display: flex; align-items: center; gap: 10px; }
+  .wt-hd h2 { margin: 0; font-size: 1.25rem; font-weight: 800; flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  .wt-hd small { display: block; font-size: .72rem; font-weight: 500; color: var(--wt-mut); margin-top: 2px; }
+  .wt-b { all: unset; box-sizing: border-box; cursor: pointer; display: inline-flex; align-items: center; justify-content: center; gap: 6px; min-height: 38px; padding: 0 14px; border-radius: 12px; font-weight: 700; font-size: .88rem; color: var(--wt-tx); background: rgba(255,255,255,.07); border: 1px solid var(--wt-line); transition: background-color .15s, border-color .15s; }
+  .wt-b:hover { background: rgba(255,255,255,.12); }
+  .wt-b.pri { color: #0b1a18; background: linear-gradient(135deg, var(--wt-acc), #6cc0b4); border-color: transparent; }
+  .wt-b.pri:hover { filter: brightness(1.06); }
+  .wt-b.warn { color: #ffd9d2; border-color: rgba(239,139,122,.45); background: rgba(239,139,122,.12); }
+  .wt-b.sq { width: 38px; padding: 0; }
+  .wt-b:disabled { opacity: .45; cursor: default; }
+  .wt-b:focus-visible, .wt-in input:focus-visible { outline: 2px solid var(--wt-acc); outline-offset: 2px; }
+  .wt-card { background: var(--wt-card); border: 1px solid var(--wt-line); border-radius: 20px; padding: 14px; display: flex; flex-direction: column; gap: 10px; }
+  .wt-card h3 { margin: 0; font-size: .95rem; color: var(--wt-acc2); font-weight: 800; }
+  .wt-inp { box-sizing: border-box; width: 100%; padding: 12px 14px; border-radius: 14px; border: 1px solid var(--wt-line); background: rgba(0,0,0,.28); color: var(--wt-tx); font: inherit; font-size: .95rem; direction: ltr; text-align: left; }
+  .wt-inp::placeholder { color: #5f6c82; direction: rtl; }
+  .wt-seg { display: flex; gap: 6px; }
+  .wt-seg button { all: unset; box-sizing: border-box; cursor: pointer; flex: 1; text-align: center; padding: 10px 6px; border-radius: 12px; font-weight: 700; font-size: .85rem; color: var(--wt-mut); background: rgba(255,255,255,.04); border: 1px solid var(--wt-line); }
+  .wt-seg button.on { color: var(--wt-acc); border-color: var(--wt-acc); background: rgba(138,211,200,.1); }
+  .wt-hint { font-size: .78rem; color: var(--wt-mut); line-height: 1.55; }
+  .wt-msg { min-height: 1.2em; font-size: .83rem; color: var(--wt-mut); } .wt-msg.err { color: #f2a698; } .wt-msg.ok { color: var(--wt-acc); }
+  .wt-room { display: flex; gap: 10px; align-items: center; padding: 8px; border-radius: 16px; background: rgba(0,0,0,.22); border: 1px solid var(--wt-line); }
+  .wt-room img { width: 96px; height: 54px; border-radius: 10px; object-fit: cover; background: #1a2336; flex: none; }
+  .wt-room .i { flex: 1; min-width: 0; display: flex; flex-direction: column; gap: 3px; }
+  .wt-room .t { font-weight: 700; font-size: .88rem; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  .wt-room .m { font-size: .74rem; color: var(--wt-mut); }
+  .wt-room .a { display: flex; flex-direction: column; gap: 5px; }
+  .wt-room .a .wt-b { min-height: 32px; font-size: .8rem; padding: 0 10px; }
+  .wt-empty { text-align: center; color: var(--wt-mut); font-size: .85rem; padding: 14px 6px; }
+  .wt-live { display: inline-flex; align-items: center; gap: 5px; font-size: .74rem; font-weight: 700; color: var(--wt-live); }
+  .wt-live::before { content: ''; width: 8px; height: 8px; border-radius: 50%; background: var(--wt-live); animation: wtBlink 1.8s ease-in-out infinite; }
+  @keyframes wtBlink { 50% { opacity: .35; } }
+  .wt-solo { font-size: .74rem; font-weight: 700; color: var(--wt-acc); }
+  /* المشاهدة */
+  .wt-frame { position: relative; width: 100%; aspect-ratio: 16 / 9; border-radius: 18px; overflow: hidden; background: #000; border: 1px solid var(--wt-line); flex: none; box-shadow: 0 10px 34px rgba(0,0,0,.5); }
+  .wt-frame iframe, .wt-frame > div:first-child { position: absolute; inset: 0; width: 100%; height: 100%; border: 0; }
+  .wt-shield { position: absolute; inset: 0; z-index: 2; }
+  .wt-ov { position: absolute; inset: 0; z-index: 3; display: none; align-items: center; justify-content: center; flex-direction: column; gap: 10px; text-align: center; padding: 16px; background: rgba(8,12,20,.82); font-size: .95rem; line-height: 1.6; }
+  .wt-ov.on { display: flex; }
+  .wt-bar { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; padding: 10px 12px; border-radius: 16px; background: var(--wt-card); border: 1px solid var(--wt-line); }
+  .wt-vol { display: flex; align-items: center; gap: 8px; flex: 1; min-width: 150px; }
+  .wt-vol input[type=range] { flex: 1; accent-color: var(--wt-acc); direction: ltr; min-width: 70px; }
+  .wt-extra { display: flex; gap: 8px; }
+  .wt-extra[hidden], .wt-host[hidden], .wt-b[hidden], .wt-card[hidden], .wt-newv[hidden] { display: none; }
+  .wt-host { display: flex; flex-direction: column; gap: 8px; }
+  .wt-mem { display: flex; align-items: center; gap: 8px; padding: 6px 10px; border-radius: 12px; background: rgba(0,0,0,.2); font-size: .85rem; }
+  .wt-mem span { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  .wt-mem .wt-b { min-height: 28px; font-size: .75rem; padding: 0 9px; }
+  .wt-fab { position: absolute; z-index: 6; left: 16px; bottom: 16px; width: 54px; height: 54px; border-radius: 50%; font-size: 1.4rem; background: linear-gradient(135deg, #2a3a5c, #1c2740); border: 1px solid rgba(138,211,200,.45); box-shadow: 0 6px 20px rgba(0,0,0,.5); }
+  .wt-fab[hidden] { display: none; }
+  .wt-fab i { position: absolute; top: -4px; right: -4px; min-width: 20px; height: 20px; padding: 0 5px; box-sizing: border-box; border-radius: 99px; background: var(--wt-live); color: #2a0f0a; font-size: .72rem; font-style: normal; font-weight: 800; line-height: 20px; text-align: center; display: none; }
+  .wt-fab i.on { display: block; }
+  .wt-chat { position: absolute; inset: 0; z-index: 8; display: none; flex-direction: column; gap: 10px; padding: 14px; box-sizing: border-box; background: radial-gradient(120% 75% at 50% -8%, #1b2a45 0%, #101826 50%, var(--wt-bg) 100%); }
+  .wt-chat.on { display: flex; animation: wtUp .22s ease-out; }
+  @keyframes wtUp { from { opacity: 0; transform: translateY(18px); } to { opacity: 1; transform: none; } }
+  .wt-msgs { flex: 1; min-height: 0; overflow-y: auto; display: flex; flex-direction: column; gap: 7px; padding: 4px 2px; scrollbar-width: thin; scrollbar-color: #2a3550 transparent; }
+  .wt-m { max-width: 86%; padding: 8px 12px; border-radius: 14px; background: rgba(255,255,255,.06); border: 1px solid var(--wt-line); align-self: flex-start; }
+  .wt-m.me { align-self: flex-end; background: rgba(138,211,200,.12); border-color: rgba(138,211,200,.3); }
+  .wt-m b { display: block; font-size: .72rem; color: var(--wt-acc2); margin-bottom: 2px; }
+  .wt-m div { font-size: .92rem; line-height: 1.5; word-break: break-word; white-space: pre-wrap; }
+  .wt-send { display: flex; gap: 8px; }
+  .wt-send .wt-inp { direction: rtl; text-align: right; }
+  .wt-view.big { padding: 0; gap: 0; background: #000; }
+  .wt-view.big .wt-hd, .wt-view.big .wt-host, .wt-view.big .wt-extra { display: none; }
+  .wt-view.big .wt-frame { flex: 1; aspect-ratio: auto; border-radius: 0; border: 0; box-shadow: none; }
+  .wt-view.big .wt-bar { border-radius: 0; border-width: 1px 0 0; background: #0b1018; }
+  .wt-curtains { position: absolute; inset: 0; z-index: 20; pointer-events: none; overflow: hidden; display: none; }
+  .wt-intro .wt-curtains { display: block; }
+  .wt-curtains i { position: absolute; top: 0; bottom: 0; width: 51%; background: repeating-linear-gradient(90deg, rgba(0,0,0,.2) 0 11px, rgba(255,255,255,.035) 11px 24px), linear-gradient(180deg, #3b2243, #231430); }
+  .wt-curtains .l { left: 0; border-right: 2px solid rgba(241,201,122,.4); animation: wtL 1s .3s cubic-bezier(.65,0,.25,1) forwards; }
+  .wt-curtains .r { right: 0; border-left: 2px solid rgba(241,201,122,.4); animation: wtR 1s .3s cubic-bezier(.65,0,.25,1) forwards; }
+  @keyframes wtL { to { transform: translateX(-103%); } } @keyframes wtR { to { transform: translateX(103%); } }
+  .wt-beam { position: absolute; left: 50%; top: -12%; width: 150%; height: 125%; transform: translateX(-50%); background: radial-gradient(ellipse at 50% 0, rgba(241,201,122,.26), transparent 62%); opacity: 0; animation: wtBeam 1.5s .25s ease-out forwards; }
+  @keyframes wtBeam { 30% { opacity: 1; } 100% { opacity: 0; } }
+  .wt-logo { position: absolute; left: 50%; top: 42%; font-size: 4.4rem; line-height: 1; transform: translate(-50%, -50%); opacity: 0; animation: wtLogo 1.2s .05s ease both; }
+  @keyframes wtLogo { 0% { opacity: 0; transform: translate(-50%, -50%) scale(.6); } 35% { opacity: 1; transform: translate(-50%, -50%) scale(1); } 75% { opacity: 1; } 100% { opacity: 0; transform: translate(-50%, -50%) scale(1.25); } }
+  #btn-watch.wt-pulse { animation: wtPulse .6s ease-out; }
+  @keyframes wtPulse { 0% { box-shadow: 0 0 0 0 rgba(241,201,122,.65); } 100% { box-shadow: 0 0 0 16px rgba(241,201,122,0); } }
+  #wt-toast { position: fixed; inset: 0 0 auto 0; width: 100%; max-width: none; height: auto; margin: 0; padding: 10px 12px; border: 0; background: transparent; overflow: visible; pointer-events: none; display: none; justify-content: center; z-index: 10095; }
+  #wt-toast:popover-open, #wt-toast.wt-on { display: flex; }
+  .wt-t { pointer-events: auto; width: min(420px, 96vw); box-sizing: border-box; padding: 12px 14px; border-radius: 18px; background: #101826; border: 1px solid rgba(241,201,122,.55); box-shadow: 0 10px 30px rgba(0,0,0,.6); display: flex; gap: 10px; align-items: center; animation: wtDrop .3s ease-out; }
+  @keyframes wtDrop { from { opacity: 0; transform: translateY(-16px); } to { opacity: 1; transform: none; } }
+  .wt-t img { width: 72px; height: 41px; border-radius: 8px; object-fit: cover; flex: none; background: #1a2336; }
+  .wt-t .x { flex: 1; min-width: 0; font-size: .85rem; line-height: 1.45; } .wt-t .x b { color: var(--wt-acc2); }
+  .wt-t .a { display: flex; flex-direction: column; gap: 5px; }
+  .wt-t .wt-b { min-height: 30px; font-size: .78rem; padding: 0 10px; }
+  @media (min-width: 760px) { .wt-view { padding: 22px max(22px, calc(50vw - 380px)); } }
+  @media (prefers-reduced-motion: reduce) { .wt-curtains, .wt-in, .wt-live::before { animation: none !important; } .wt-intro .wt-curtains { display: none; } .wt-in { opacity: 1; } }
+  `;
+  document.head.appendChild(css);
+
+  // ---------- الحالة ----------
+  const R = { list: [], me: '', max: 3 };
+  let root = null, V = {}, mode = null, room = null, vid = null, player = null, ready = false, role = 'solo';
+  let pollT = null, lastSent = null, want = null, title = '', unread = 0, members = [], myMid = '', bigOn = false;
+  const reasons = { full: 'وصلنا الحد الأقصى (3 غرف مفتوحة). استنى لحد ما وحدة تنسكّر.', have: 'عندك غرفة مفتوحة أصلاً، افتحها من القائمة تحت.', badvid: 'الرابط مش صحيح.', muted: 'ما بتقدر وأنت ممنوع.', fast: 'استنى ثواني وجرّب.', gone: 'الغرفة انسكرت.', banned: 'صاحب الغرفة منعك من دخولها.', crowd: 'الغرفة ممتلئة.', bad: 'صار خطأ، جرّب مرة ثانية.' };
+  const closedMsg = { closed: 'صاحب الغرفة سكّر الغرفة.', owner_left: 'صاحب الغرفة طلع وانسكرت الغرفة.', admin: 'الأدمن سكّر الغرفة.' };
+
+  function parseYT(u) {
+    u = String(u || '').trim(); if (!u) return null;
+    if (/^[A-Za-z0-9_-]{11}$/.test(u)) return { vid: u, t: 0 };
+    let x; try { x = new URL(/^https?:\/\//i.test(u) ? u : 'https://' + u); } catch (e) { return null; }
+    const h = x.hostname.replace(/^(www|m|music)\./i, '').toLowerCase(); let id = null;
+    if (h === 'youtu.be') id = x.pathname.slice(1).split('/')[0];
+    else if (h === 'youtube.com' || h === 'youtube-nocookie.com') {
+      if (x.pathname === '/watch') id = x.searchParams.get('v');
+      else { const m = /^\/(shorts|embed|live|v)\/([^/?#]+)/.exec(x.pathname); if (m) id = m[2]; }
+    }
+    if (!/^[A-Za-z0-9_-]{11}$/.test(id || '')) return null;
+    let raw = x.searchParams.get('t') || x.searchParams.get('start') || '0', t = 0;
+    const m = /^(?:(\d+)h)?(?:(\d+)m)?(?:(\d+)s?)?$/.exec(raw);
+    if (m) t = (+m[1] || 0) * 3600 + (+m[2] || 0) * 60 + (+m[3] || 0);
+    return { vid: id, t };
+  }
+
+  let ytP = null;
+  function loadYT() {
+    if (window.YT && window.YT.Player) return Promise.resolve();
+    if (ytP) return ytP;
+    ytP = new Promise((res, rej) => {
+      const prev = window.onYouTubeIframeAPIReady;
+      window.onYouTubeIframeAPIReady = () => { try { if (prev) prev(); } catch (e) {} res(); };
+      const s = document.createElement('script'); s.src = 'https://www.youtube.com/iframe_api'; s.async = true;
+      s.onerror = () => { ytP = null; rej(new Error('yt')); };
+      document.head.appendChild(s);
+      setTimeout(() => { if (!(window.YT && window.YT.Player)) { ytP = null; rej(new Error('timeout')); } }, 15000);
+    });
+    return ytP;
+  }
+
+  // ---------- البناء ----------
+  function build() {
+    root = mkTop('wt-root');
+    root.innerHTML = `
+      <div class="wt-view wt-lobby">
+        <div class="wt-hd wt-in"><h2>📺 المشاهدة<small>شاهد يوتيوب لحالك أو مع أصحابك بنفس اللحظة</small></h2><button class="wt-b sq" data-a="close" type="button" aria-label="إغلاق">✕</button></div>
+        <div class="wt-card wt-in">
+          <h3>▶ ابدأ مقطع</h3>
+          <input class="wt-inp" type="url" inputmode="url" placeholder="الصق رابط يوتيوب هنا..." autocomplete="off" spellcheck="false">
+          <div class="wt-seg"><button type="button" data-m="solo" class="on">👁️ أشاهد لحالي</button><button type="button" data-m="all">👥 للجميع</button></div>
+          <div class="wt-hint"></div>
+          <button class="wt-b pri" data-a="play" type="button">▶ شغّل المقطع</button>
+          <div class="wt-msg" aria-live="polite"></div>
+        </div>
+        <div class="wt-card wt-in"><h3>🎬 الغرف المفتوحة <span class="wt-cnt"></span></h3><div class="wt-rooms"></div></div>
+      </div>
+      <div class="wt-view wt-watch" hidden>
+        <div class="wt-hd"><button class="wt-b" data-a="exit" type="button">→ خروج</button><h2><span class="wt-ttl">مقطع يوتيوب</span><small class="wt-sub"></small></h2></div>
+        <div class="wt-frame"><div id="wt-yt"></div><div class="wt-shield"></div><div class="wt-ov"></div></div>
+        <div class="wt-bar">
+          <div class="wt-vol"><button class="wt-b sq" data-a="mute" type="button" aria-label="كتم">🔊</button><input type="range" min="0" max="100" step="1" aria-label="مستوى الصوت"></div>
+          <button class="wt-b sq" data-a="big" type="button" aria-label="تكبير" title="تكبير">⛶</button>
+          <button class="wt-b sq" data-a="sync" type="button" aria-label="مزامنة" title="مزامنة مع صاحب الغرفة" hidden>🔄</button>
+        </div>
+        <div class="wt-extra">
+          <button class="wt-b" data-a="change" type="button">🔗 غيّر المقطع</button>
+          <button class="wt-b" data-a="share" type="button">👥 افتح للجميع</button>
+        </div>
+        <div class="wt-card wt-newv" hidden><input class="wt-inp" type="url" placeholder="رابط المقطع الجديد..." autocomplete="off" spellcheck="false"><button class="wt-b pri" data-a="newv" type="button">▶ شغّل</button><div class="wt-msg"></div></div>
+        <div class="wt-host" hidden><div class="wt-card"><h3>👥 الموجودين بالغرفة</h3><div class="wt-members"></div></div></div>
+        <button class="wt-b wt-fab" data-a="chat" type="button" aria-label="شات الغرفة" hidden>💬<i></i></button>
+        <div class="wt-chat">
+          <div class="wt-hd"><button class="wt-b" data-a="back" type="button">→ رجوع للمشاهدة</button><h2>💬 شات الغرفة<small>اللي بينكتب هون بيشوفه بس الموجودين بالغرفة</small></h2></div>
+          <div class="wt-msgs"></div>
+          <div class="wt-send"><input class="wt-inp" type="text" maxlength="200" placeholder="اكتب رسالة..." autocomplete="off"><button class="wt-b pri" data-a="send" type="button">إرسال</button></div>
+        </div>
+      </div>
+      <div class="wt-curtains" aria-hidden="true"><i class="l"></i><i class="r"></i><div class="wt-beam"></div><div class="wt-logo">📺</div></div>`;
+    const q = (s) => root.querySelector(s);
+    V = { lobby: q('.wt-lobby'), watch: q('.wt-watch'), url: q('.wt-lobby .wt-inp'), segs: root.querySelectorAll('.wt-lobby .wt-seg button'), hint: q('.wt-lobby .wt-hint'), msg: q('.wt-lobby .wt-msg'),
+      cnt: q('.wt-cnt'), rooms: q('.wt-rooms'), ttl: q('.wt-ttl'), sub: q('.wt-sub'), frame: q('.wt-frame'), ov: q('.wt-ov'), mute: q('[data-a=mute]'), vol: q('.wt-vol input'),
+      big: q('[data-a=big]'), sync: q('[data-a=sync]'), extra: q('.wt-extra'), change: q('[data-a=change]'), share: q('[data-a=share]'), newv: q('.wt-newv'), newvIn: q('.wt-newv .wt-inp'), newvMsg: q('.wt-newv .wt-msg'),
+      host: q('.wt-host'), mem: q('.wt-members'), fab: q('.wt-fab'), badge: q('.wt-fab i'), chat: q('.wt-chat'), msgs: q('.wt-msgs'), cin: q('.wt-send .wt-inp') };
+    V.vol.value = String(Number(LS('wtVol') || 70));
+    root.addEventListener('click', onClick);
+    root.addEventListener('keydown', (e) => { if (e.key === 'Escape' && V.chat.classList.contains('on')) closeChat(); });
+    V.segs.forEach(b => b.addEventListener('click', () => { V.segs.forEach(x => x.classList.toggle('on', x === b)); lobbyHint(); }));
+    V.vol.addEventListener('input', () => { LS('wtVol', V.vol.value); applyVol(); });
+    V.url.addEventListener('keydown', (e) => { if (e.key === 'Enter') doPlay(); });
+    V.newvIn.addEventListener('keydown', (e) => { if (e.key === 'Enter') doNewVideo(); });
+    V.cin.addEventListener('keydown', (e) => { if (e.key === 'Enter') sendChat(); });
+    document.addEventListener('fullscreenchange', () => { if (!document.fullscreenElement && bigOn) setBig(false); });
+    lobbyHint();
+  }
+  const lobbyMode = () => { const on = root.querySelector('.wt-lobby .wt-seg button.on'); return on ? on.dataset.m : 'solo'; };
+  function lobbyHint() { V.hint.textContent = lobbyMode() === 'all' ? '🔔 رح تنفتح غرفة وبيوصل إشعار لكل اللاعبين عشان يشاهدوا معك. إنت بتتحكم بالتشغيل والباقي بيتابعوا معك.' : '🔒 المشاهدة لحالك: ما حدا بيعرف وما بتأثر على حدا.'; }
+  const setMsg = (el, text, kind) => { el.textContent = text || ''; el.className = 'wt-msg' + (kind ? ' ' + kind : ''); };
+
+  function onClick(e) {
+    const t = e.target.closest('[data-a]'); if (!t) return;
+    const a = t.dataset.a;
+    if (a === 'close') closeRoot();
+    else if (a === 'play') doPlay();
+    else if (a === 'exit') exitWatch();
+    else if (a === 'mute') { LS('wtMute', LS('wtMute') === '1' ? '0' : '1'); applyVol(); }
+    else if (a === 'big') setBig(!bigOn);
+    else if (a === 'sync') resync();
+    else if (a === 'change') { V.newv.hidden = !V.newv.hidden; if (!V.newv.hidden) V.newvIn.focus(); }
+    else if (a === 'newv') doNewVideo();
+    else if (a === 'share') toggleShare();
+    else if (a === 'chat') openChat();
+    else if (a === 'back') closeChat();
+    else if (a === 'send') sendChat();
+    else if (a === 'join') joinRoom(t.dataset.id);
+    else if (a === 'rclose') socket.emit('watch:close', { id: t.dataset.id }, () => {});
+    else if (a === 'kick') socket.emit('watch:kick', { mid: t.dataset.mid });
+    else if (a === 'tap') { V.ov.classList.remove('on'); if (player && ready) { try { player.playVideo(); } catch (e2) {} } }
+  }
+
+  // ---------- فتح/إغلاق مع الأنميشن ----------
+  function openRoot() {
+    if (!root) build();
+    btn.classList.remove('wt-pulse'); void btn.offsetWidth; btn.classList.add('wt-pulse');
+    document.documentElement.classList.add('wt-open');
+    root.classList.remove('wt-intro'); void root.offsetWidth; root.classList.add('wt-intro');
+    V.lobby.querySelectorAll('.wt-in').forEach(n => { n.style.animation = 'none'; void n.offsetWidth; n.style.animation = ''; });
+    showLobby(); show(root);
+    setTimeout(() => { if (root) root.classList.remove('wt-intro'); }, 1700);
+    socket.emit('watch:rooms', null, (d) => { if (d) { Object.assign(R, d); renderRooms(); } });
+  }
+  function closeRoot() {
+    teardown(true);
+    if (root) hide(root);
+    document.documentElement.classList.remove('wt-open');
+  }
+  function showLobby(msg, kind) { V.watch.hidden = true; V.lobby.hidden = false; setMsg(V.msg, msg || '', kind); renderRooms(); }
+  function showWatch() { V.lobby.hidden = true; V.watch.hidden = false; }
+
+  // ---------- قائمة الغرف ----------
+  function renderRooms() {
+    if (!root) return;
+    V.cnt.textContent = `(${R.list.length}/${R.max})`;
+    V.rooms.innerHTML = '';
+    if (!R.list.length) { V.rooms.appendChild(E('div', 'wt-empty', 'ما في غرف مفتوحة هلق. افتح غرفة وخلي الكل يشاهد معك 🎬')); return; }
+    const amOwnerAdmin = !!(window.__isOwner && window.__isOwner());
+    R.list.forEach(r => {
+      const c = E('div', 'wt-room'); const im = new Image(); im.alt = ''; im.loading = 'lazy'; im.src = 'https://i.ytimg.com/vi/' + r.vid + '/mqdefault.jpg'; c.appendChild(im);
+      const i = E('div', 'i'); i.appendChild(E('div', 't', r.title || 'مقطع يوتيوب'));
+      const m = E('div', 'm'); m.appendChild(E('span', 'wt-live', 'مباشر')); m.appendChild(document.createTextNode(` · 👤 ${r.owner} · 👥 ${r.n}`)); i.appendChild(m); c.appendChild(i);
+      const a = E('div', 'a'); const mine = r.om === R.me;
+      const j = E('button', 'wt-b pri', mine ? 'فتح' : '▶ انضم'); j.type = 'button'; j.dataset.a = 'join'; j.dataset.id = r.id; a.appendChild(j);
+      if (mine || amOwnerAdmin) { const x = E('button', 'wt-b warn', 'إغلاق'); x.type = 'button'; x.dataset.a = 'rclose'; x.dataset.id = r.id; a.appendChild(x); }
+      c.appendChild(a); V.rooms.appendChild(c);
+    });
+  }
+  socket.on('watch:rooms', (d) => { if (!d) return; Object.assign(R, d); myMid = d.me || myMid; renderRooms(); });
+
+  // ---------- تشغيل ----------
+  function doPlay() {
+    const p = parseYT(V.url.value);
+    if (!p) { setMsg(V.msg, 'الرابط مش صحيح. الصق رابط مقطع يوتيوب.', 'err'); return; }
+    setMsg(V.msg, 'جاري التحضير...');
+    if (lobbyMode() === 'all') {
+      socket.emit('watch:create', { vid: p.vid, t: p.t, playing: true }, (r) => {
+        if (!r || !r.ok) { setMsg(V.msg, (r && reasons[r.reason]) || reasons.bad, 'err'); return; }
+        room = r.room; members = r.members || []; enter('host', p.vid, p.t, true);
+      });
+    } else enter('solo', p.vid, p.t, true);
+  }
+  function joinRoom(id) {
+    setMsg(V.msg, 'جاري الانضمام...');
+    socket.emit('watch:join', { id }, (r) => {
+      if (!r || !r.ok) { setMsg(V.msg, (r && reasons[r.reason]) || reasons.bad, 'err'); socket.emit('watch:rooms', null, (d) => { if (d) { Object.assign(R, d); renderRooms(); } }); return; }
+      room = r.room; members = r.members || [];
+      enter(r.owner ? 'host' : 'guest', room.vid, r.t || 0, r.playing, r.chat);
+    });
+  }
+  function enter(m, v, t, playing, chat) {
+    teardownPlayer();
+    mode = m; role = m; vid = v; title = (room && room.title) || ''; unread = 0; lastSent = null;
+    want = { t: t || 0, playing: !!playing, at: Date.now() };
+    showWatch(); setBig(false); V.msgs.innerHTML = ''; closeChat(); V.newv.hidden = true; setMsg(V.newvMsg, '');
+    (chat || []).forEach(addChat);
+    paintMode();
+    mountPlayer(v, t || 0, playing !== false);
+  }
+  function paintMode() {
+    const host = mode === 'host', guest = mode === 'guest';
+    V.ttl.textContent = title || 'مقطع يوتيوب';
+    V.sub.textContent = '';
+    V.sub.className = 'wt-sub';
+    if (mode === 'solo') { V.sub.textContent = '👁️ مشاهدة لحالك'; V.sub.classList.add('wt-solo'); }
+    else { V.sub.innerHTML = ''; const l = E('span', 'wt-live', host ? 'غرفتك مفتوحة للجميع' : `غرفة ${room ? room.owner : ''}`); V.sub.appendChild(l); V.sub.appendChild(document.createTextNode(` · 👥 ${members.length || 1}`)); }
+    V.extra.hidden = guest; V.sync.hidden = !guest; V.fab.hidden = mode === 'solo';
+    V.share.textContent = host ? '🔕 سكّر الغرفة (رجوع لحالي)' : '👥 افتح للجميع';
+    V.host.hidden = !host;
+    const exitBtn = root.querySelector('[data-a=exit]'); exitBtn.textContent = host ? '→ سكّر الغرفة وطلّع' : '→ خروج';
+    if (host) renderMembers();
+    V.shield = V.shield || root.querySelector('.wt-shield'); V.shield.style.display = guest ? 'block' : 'none';
+    paintBadge();
+  }
+  function renderMembers() {
+    V.mem.innerHTML = '';
+    members.forEach(m => {
+      const r = E('div', 'wt-mem'); r.appendChild(E('span', '', (m.own ? '👑 ' : '👤 ') + m.name));
+      if (!m.own) { const k = E('button', 'wt-b warn', '⛔ طرد'); k.type = 'button'; k.dataset.a = 'kick'; k.dataset.mid = m.mid; r.appendChild(k); }
+      V.mem.appendChild(r);
+    });
+  }
+
+  // ---------- مشغّل يوتيوب ----------
+  function ovShow(html, tap) {
+    V.ov.innerHTML = ''; V.ov.appendChild(E('div', '', html));
+    if (tap) { const b = E('button', 'wt-b pri', '▶ اضغط للتشغيل'); b.type = 'button'; b.dataset.a = 'tap'; V.ov.appendChild(b); }
+    V.ov.classList.add('on');
+  }
+  function mountPlayer(v, start, autoplay) {
+    ovShow('جاري تحميل المشغّل...');
+    loadYT().then(() => {
+      if (vid !== v || !mode) return;
+      const host = mode !== 'guest';
+      const holder = E('div'); holder.id = 'wt-yt'; const old = V.frame.querySelector('#wt-yt, iframe'); if (old) old.replaceWith(holder); else V.frame.prepend(holder);
+      player = new YT.Player('wt-yt', {
+        host: 'https://www.youtube-nocookie.com', videoId: v, width: '100%', height: '100%',
+        playerVars: { autoplay: autoplay ? 1 : 0, start: Math.floor(start || 0), controls: host ? 1 : 0, disablekb: host ? 0 : 1, fs: 0, rel: 0, modestbranding: 1, playsinline: 1, iv_load_policy: 3, hl: 'ar', origin: location.origin },
+        events: { onReady: onReady, onStateChange: onState, onError: onErr }
+      });
+    }).catch(() => ovShow('تعذّر تحميل مشغّل يوتيوب. تأكد من الإنترنت وجرّب مرة ثانية.'));
+  }
+  function onReady() {
+    ready = true; V.ov.classList.remove('on'); applyVol();
+    if (mode === 'guest') applyState(want.t, want.playing, true);
+    clearInterval(pollT); pollT = setInterval(poll, 1000);
+  }
+  function onErr(e) {
+    const c = e && e.data;
+    ovShow(c === 101 || c === 150 ? 'صاحب هذا المقطع ما بيسمح بتشغيله خارج يوتيوب. جرّب مقطع ثاني.' : c === 100 ? 'هذا المقطع مش متاح أو انحذف.' : 'ما قدرت أشغّل هذا المقطع، تأكد من الرابط.');
+  }
+  function onState(e) {
+    const s = e.data;
+    if (s === 1) {
+      V.ov.classList.remove('on');
+      if (!title && player && player.getVideoData) { try { const t = (player.getVideoData() || {}).title; if (t) { title = t; V.ttl.textContent = t; if (mode === 'host') socket.emit('watch:meta', { title: t }); } } catch (x) {} }
+    }
+    if (mode === 'host' && (s === 1 || s === 2 || s === 0)) sendState();
+    if (mode === 'guest' && s === -1 && want.playing) setTimeout(() => { if (player && ready && mode === 'guest') { try { if (player.getPlayerState() !== 1 && want.playing) ovShow('المتصفح منع التشغيل التلقائي.', true); } catch (x) {} } }, 1800);
+  }
+  function applyVol() {
+    if (!player || !ready) { paintVol(); return; }
+    const m = LS('wtMute') === '1';
+    try { player.setVolume(Number(V.vol.value)); if (m) player.mute(); else player.unMute(); } catch (e) {}
+    paintVol();
+  }
+  function paintVol() { const m = LS('wtMute') === '1' || Number(V.vol.value) === 0; V.mute.textContent = m ? '🔇' : (Number(V.vol.value) < 40 ? '🔉' : '🔊'); }
+
+  // صاحب الغرفة: بيبعت وضعه (تشغيل/إيقاف/تقديم) والباقي بيلحقوه
+  function sendState() {
+    if (mode !== 'host' || !player || !ready) return;
+    let t = 0, p = false; try { t = player.getCurrentTime() || 0; p = player.getPlayerState() === 1 || player.getPlayerState() === 3; } catch (e) { return; }
+    lastSent = { t, playing: p, at: Date.now() };
+    socket.emit('watch:state', { t, playing: p });
+  }
+  function poll() {
+    if (!player || !ready) return;
+    if (mode === 'host') {
+      let cur = 0; try { cur = player.getCurrentTime() || 0; } catch (e) { return; }
+      if (!lastSent) { sendState(); return; }
+      const expected = lastSent.t + (lastSent.playing ? (Date.now() - lastSent.at) / 1000 : 0);
+      if (Math.abs(cur - expected) > 1.8 || Date.now() - lastSent.at > 5000) sendState();
+    }
+  }
+  function applyState(t, playing, force) {
+    want = { t, playing, at: Date.now() };
+    if (!player || !ready) return;
+    try {
+      if (Math.abs((player.getCurrentTime() || 0) - t) > (force ? 0.8 : 2)) player.seekTo(t, true);
+      if (playing) player.playVideo(); else player.pauseVideo();
+    } catch (e) {}
+  }
+  function resync() { socket.emit('watch:join', { id: room.id }, (r) => { if (r && r.ok) applyState(r.t, r.playing, true); }); }
+
+  socket.on('watch:state', (d) => { if (mode === 'guest' && d) applyState(Number(d.t) || 0, !!d.playing); });
+  socket.on('watch:video', (d) => {
+    if (mode !== 'guest' || !d || !/^[A-Za-z0-9_-]{11}$/.test(d.vid || '')) return;
+    vid = d.vid; title = ''; V.ttl.textContent = 'مقطع يوتيوب'; want = { t: 0, playing: true, at: Date.now() };
+    if (player && ready) { try { player.loadVideoById({ videoId: vid, startSeconds: 0 }); } catch (e) {} } else mountPlayer(vid, 0, true);
+  });
+  socket.on('watch:members', (d) => { if (!d) return; members = d.list || []; if (mode === 'host' || mode === 'guest') paintMode(); });
+  socket.on('watch:closed', (d) => { if (mode === 'host' || mode === 'guest') { const m = closedMsg[d && d.reason] || 'انسكرت الغرفة.'; room = null; teardown(false); if (root) showLobby(m, 'err'); } });
+  socket.on('watch:kicked', () => { room = null; teardown(false); if (root) showLobby('صاحب الغرفة أخرجك من الغرفة.', 'err'); });
+
+  // ---------- أزرار داخل المشاهدة ----------
+  function doNewVideo() {
+    const p = parseYT(V.newvIn.value);
+    if (!p) { setMsg(V.newvMsg, 'الرابط مش صحيح.', 'err'); return; }
+    setMsg(V.newvMsg, ''); V.newvIn.value = ''; V.newv.hidden = true;
+    vid = p.vid; title = ''; V.ttl.textContent = 'مقطع يوتيوب'; lastSent = null;
+    if (mode === 'host') socket.emit('watch:video', { vid });
+    if (player && ready) { try { player.loadVideoById({ videoId: vid, startSeconds: p.t || 0 }); } catch (e) {} } else mountPlayer(vid, p.t || 0, true);
+    if (mode === 'host') setTimeout(sendState, 800);
+  }
+  function toggleShare() {
+    if (mode === 'solo') {
+      let t = 0, p = true; try { t = player.getCurrentTime() || 0; p = player.getPlayerState() !== 2; } catch (e) {}
+      socket.emit('watch:create', { vid, title, t, playing: p }, (r) => {
+        if (!r || !r.ok) { setMsg(V.newvMsg, (r && reasons[r.reason]) || reasons.bad, 'err'); V.newv.hidden = false; return; }
+        room = r.room; members = r.members || []; mode = 'host'; lastSent = null; role = 'host'; paintMode(); sendState();
+      });
+    } else if (mode === 'host') {
+      if (members.length > 1 && !confirm('بدك تسكّر الغرفة؟ كل اللي فيها رح يطلعوا.')) return;
+      socket.emit('watch:close', {}, () => {}); room = null; mode = 'solo'; members = []; paintMode();
+    }
+  }
+  function exitWatch() {
+    if (mode === 'host' && members.length > 1 && !confirm('بدك تسكّر الغرفة؟ كل اللي فيها رح يطلعوا.')) return;
+    teardown(true); showLobby();
+  }
+  function setBig(on) {
+    bigOn = !!on; V.watch.classList.toggle('big', bigOn);
+    try {
+      if (bigOn && V.watch.requestFullscreen && !document.fullscreenElement) V.watch.requestFullscreen().catch(() => {});
+      else if (!bigOn && document.fullscreenElement && document.exitFullscreen) document.exitFullscreen().catch(() => {});
+    } catch (e) {}
+    V.big.textContent = bigOn ? '🗗' : '⛶';
+  }
+  function teardownPlayer() {
+    clearInterval(pollT); pollT = null; ready = false;
+    if (player) { try { player.destroy(); } catch (e) {} player = null; }
+    if (V.frame) { const f = V.frame.querySelector('iframe, #wt-yt'); if (f) { const h = E('div'); h.id = 'wt-yt'; f.replaceWith(h); } if (V.ov) V.ov.classList.remove('on'); }
+  }
+  // leave=true: بنبلّغ السيرفر (صاحب الغرفة بيسكّرها، والضيف بيطلع منها)
+  function teardown(leave) {
+    if (leave && room) { if (mode === 'host') socket.emit('watch:close', {}, () => {}); else socket.emit('watch:leave'); }
+    teardownPlayer();
+    if (V.watch) { setBig(false); closeChat(); }
+    mode = null; room = null; vid = null; members = [];
+  }
+
+  // ---------- شات الغرفة ----------
+  function addChat(m) {
+    if (!m || typeof m.text !== 'string') return;
+    const mine = m.mid === myMid;
+    const d = E('div', 'wt-m' + (mine ? ' me' : '')); d.appendChild(E('b', '', mine ? 'أنا' : String(m.from || '').slice(0, 20))); d.appendChild(E('div', '', m.text));
+    V.msgs.appendChild(d);
+    while (V.msgs.childNodes.length > 80) V.msgs.removeChild(V.msgs.firstChild);
+    V.msgs.scrollTop = V.msgs.scrollHeight;
+  }
+  function paintBadge() { if (!V.badge) return; V.badge.textContent = unread > 9 ? '9+' : String(unread); V.badge.classList.toggle('on', unread > 0); }
+  function openChat() { V.chat.classList.add('on'); unread = 0; paintBadge(); V.msgs.scrollTop = V.msgs.scrollHeight; setTimeout(() => V.cin.focus(), 60); }
+  function closeChat() { if (V.chat) V.chat.classList.remove('on'); }
+  function sendChat() {
+    const t = V.cin.value.trim(); if (!t) return;
+    socket.emit('watch:chat', { text: t }); V.cin.value = ''; V.cin.focus();
+  }
+  socket.on('watch:chat', (m) => {
+    if (!m || !root || !mode || mode === 'solo') return;
+    addChat(m);
+    if (!V.chat.classList.contains('on') && m.mid !== myMid) { unread++; paintBadge(); }
+  });
+
+  // ---------- إشعار فتح غرفة (لكل اللاعبين) ----------
+  let toastEl = null, toastTimer = null;
+  socket.on('watch:announce', (d) => {
+    if (!d || !/^[A-Za-z0-9_-]{11}$/.test(d.vid || '')) return;
+    if (mode === 'host' || mode === 'guest') return;                    // إنت أصلاً بغرفة
+    try { if (window.__nfBeep) window.__nfBeep(); } catch (e) {}
+    if (document.hidden) { try { if (window.__nfOs) window.__nfOs(`📺 ${d.owner} فتح غرفة مشاهدة`, 'تعال شاهد معه!', 'wt-' + d.id); } catch (e) {} return; }
+    toastEl = toastEl || mkTop('wt-toast'); toastEl.innerHTML = '';
+    const t = E('div', 'wt-t'); t.setAttribute('role', 'status');
+    const im = new Image(); im.alt = ''; im.src = 'https://i.ytimg.com/vi/' + d.vid + '/mqdefault.jpg'; t.appendChild(im);
+    const x = E('div', 'x'); const b = E('b', '', '📺 ' + d.owner); x.appendChild(b); x.appendChild(document.createTextNode(' فتح غرفة مشاهدة، تبي تشاهد معه؟')); t.appendChild(x);
+    const a = E('div', 'a'); const y = E('button', 'wt-b pri', '▶ انضم'); y.type = 'button'; const n = E('button', 'wt-b', 'لاحقاً'); n.type = 'button'; a.appendChild(y); a.appendChild(n); t.appendChild(a); toastEl.appendChild(t);
+    y.onclick = () => { hide(toastEl); if (!root || !root.classList.contains('wt-on')) openRoot(); setTimeout(() => joinRoom(d.id), 250); };
+    n.onclick = () => hide(toastEl);
+    show(toastEl); clearTimeout(toastTimer); toastTimer = setTimeout(() => hide(toastEl), 12000);
+  });
+
+  btn.addEventListener('click', openRoot);
 })();
 
 // ============================================================
