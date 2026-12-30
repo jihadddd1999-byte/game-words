@@ -13,7 +13,8 @@ const crypto = require('crypto');
 const app = express();
 const server = http.createServer(app);
 const io = new Server(server, {
-  cors: { origin: '*', methods: ['GET', 'POST'] }
+  cors: { origin: '*', methods: ['GET', 'POST'] },
+  maxHttpBufferSize: 2e6   // عشان صور الشات (بتنضغط عند اللاعب قبل الإرسال)
 });
 
 const PORT = process.env.PORT || 3000;
@@ -66,6 +67,65 @@ const specialNamesColors = {
 
 const DATA_DIR = path.join(__dirname, 'data');
 const STATE_FILE = path.join(DATA_DIR, 'state.json');
+
+// ==========================================================================
+// 🖼️ الأفتارات + صور الشات + رسالة «شو الجديد»
+//   - اللاعب بيختار صورة من جهازه (المتصفح بيعطي اللعبة الصورة المختارة بس، مش المعرض كله) وبتنضغط عنده قبل الإرسال
+//   - الأفتار بينحفظ مرتبط بهوية الجهاز (بدون أي اسم حقيقي) وبينعرض برابط /avatar/<مرجع>
+//   - صور الشات بتنبعت للكل مباشرة وما بتنحفظ ولا بتنفحص بالسيرفر (بس بنتأكد إنها صورة صالحة وبحجم معقول)
+// ==========================================================================
+const AV_FILE = path.join(DATA_DIR, 'avatars.json'), AV_KEY = 'wordgame:avatars', AV_MAX_B64 = 900000;
+const avatars = new Map();            // tokenHash -> { v, m, d (base64), ts, buf }
+const avByKey = new Map();            // مفتاح الرابط -> tokenHash
+const avLast = new Map();             // حماية من الإزعاج
+let avRemoteOk = remoteEnabledEarly();
+function remoteEnabledEarly() { return !!((process.env.UPSTASH_REDIS_REST_URL || '') && (process.env.UPSTASH_REDIS_REST_TOKEN || '') && typeof fetch === 'function'); }
+const avKeyOf = (tk) => crypto.createHash('sha1').update('av:' + tk).digest('hex').slice(0, 10);
+const avRef = (tk) => { const a = avatars.get(tk); return a ? avKeyOf(tk) + '.' + a.v : ''; };
+function parseImg(str, maxLen) {
+  if (typeof str !== 'string' || str.length > maxLen) return null;
+  const m = /^data:image\/(jpeg|png|webp);base64,([A-Za-z0-9+/]+={0,2})$/.exec(str);
+  if (!m) return null;
+  let buf; try { buf = Buffer.from(m[2], 'base64'); } catch (e) { return null; }
+  if (buf.length < 100) return null;
+  const ok = m[1] === 'jpeg' ? (buf[0] === 0xFF && buf[1] === 0xD8 && buf[2] === 0xFF)
+    : m[1] === 'png' ? (buf.readUInt32BE(0) === 0x89504E47)
+    : (buf.toString('latin1', 0, 4) === 'RIFF' && buf.toString('latin1', 8, 12) === 'WEBP');
+  return ok ? { mime: 'image/' + m[1], b64: m[2], buf } : null;
+}
+let avTimer = null;
+function avTrim() {
+  let tot = 0; avatars.forEach(a => { tot += a.d.length; });
+  if (tot <= AV_MAX_B64) return;
+  const arr = [...avatars.entries()].sort((a, b) => a[1].ts - b[1].ts);
+  for (const [tk, a] of arr) { if (tot <= AV_MAX_B64) break; tot -= a.d.length; avatars.delete(tk); avByKey.delete(avKeyOf(tk)); }
+}
+function saveAvatars() {
+  clearTimeout(avTimer);
+  avTimer = setTimeout(async () => {
+    const out = {}; avatars.forEach((a, tk) => { out[tk] = { v: a.v, m: a.m, d: a.d, ts: a.ts }; });
+    const text = JSON.stringify(out);
+    try { fs.mkdirSync(DATA_DIR, { recursive: true }); fs.writeFileSync(AV_FILE, text); } catch (e) {}
+    if (avRemoteOk) { try { await remoteCommand(['SET', AV_KEY, text]); } catch (e) { console.error('تعذر حفظ الأفتارات:', e.message); } }
+  }, 600);
+}
+async function loadAvatars() {
+  let raw = null;
+  if (remoteEnabledEarly()) {
+    try { const j = await remoteCommand(['GET', AV_KEY]); avRemoteOk = true; if (j && j.result) raw = JSON.parse(j.result); }
+    catch (e) { avRemoteOk = false; }
+  }
+  if (!raw) { try { raw = JSON.parse(fs.readFileSync(AV_FILE, 'utf8')); } catch (e) { raw = null; } }
+  if (!raw || typeof raw !== 'object') return;
+  Object.keys(raw).forEach(tk => {
+    const a = raw[tk]; if (!a || typeof a.d !== 'string') return;
+    const im = parseImg('data:' + a.m + ';base64,' + a.d, 200000); if (!im) return;
+    avatars.set(tk, { v: Number(a.v) || 1, m: im.mime, d: im.b64, ts: Number(a.ts) || 0, buf: im.buf }); avByKey.set(avKeyOf(tk), tk);
+  });
+}
+const wn = { on: true, ver: 'u20261230' };        // رسالة «شو الجديد»: الأدمن الأساسي بيقدر يطفيها
+const wnState = () => ({ on: wn.on, ver: wn.ver });
+let chatSeq = Date.now();
 
 const persisted = { allowed: {}, stealthMode: 0 };
 const ownerHashes = new Set();   // أجهزة الأدمن الأساسي (توكن الجهاز)
@@ -411,7 +471,7 @@ function metaOf(p) {
   const pr = progress.get(p.tokenHash);
   if (!pr) return null;
   return { lv: pr.lv, ti: shownTitle(pr), gl: shownGlow(pr), bd: shownBadges(pr),
-           nc: shownItem(pr, 'nc', 'nc'), cf: shownItem(pr, 'cf', 'cf'), cc: shownItem(pr, 'cc', 'cc') };
+           nc: shownItem(pr, 'nc', 'nc'), cf: shownItem(pr, 'cf', 'cf'), cc: shownItem(pr, 'cc', 'cc'), av: avRef(p.tokenHash) || undefined };
 }
 
 function grantBadge(p, pr, id) {
@@ -740,6 +800,7 @@ function buildSnapshot() {
     allowed: persisted.allowed,
     stealthMode: persisted.stealthMode,
     notify: nfSnapshot(),
+    whatsnew: { on: wn.on },
     room: {
       isLocked: roomState.isLocked,
       isMutedAll: roomState.isMutedAll,
@@ -784,6 +845,7 @@ async function flushPersisted() {
 }
 
 async function loadPersisted() {
+  try { await loadAvatars(); } catch (e) {}
   const raw = await readStored();
   if (!raw) return;
 
@@ -795,6 +857,7 @@ async function loadPersisted() {
   persisted.allowed = raw.allowed || {};
   persisted.stealthMode = raw.stealthMode || 0;
   nfLoad(raw.notify);
+  if (raw.whatsnew && typeof raw.whatsnew.on === 'boolean') wn.on = raw.whatsnew.on;
 
   const r = raw.room || {};
   ['isLocked', 'isMutedAll', 'isFrozenAll', 'isDoubleRound'].forEach(k => { if (typeof r[k] === 'boolean') roomState[k] = r[k]; });
@@ -1377,6 +1440,8 @@ function joinGame(socket, ident) {
   gamesHub.onJoin(socket, player);
   nfOnJoin(socket, player);
   wtOnJoin(socket, player);
+  socket.emit('whatsnew:state', wnState());
+  socket.emit('avatar:mine', { ref: avRef(player.tokenHash) });
   if (owner) reevaluateGated();
 }
 
@@ -1400,6 +1465,7 @@ function sendAdminBootstrap(socket, owner) {
     socket.emit('admin:allowed_updated', allowedPayload());
     socket.emit('admin:thunder_state', Object.assign({}, thunder));
     socket.emit('admin:notify_state', nfAdminState());
+    socket.emit('admin:whatsnew_state', wnState());
     socket.emit('admin:audit_sync', auditLog.map(renderAuditEntry));
     const approvals = [];
     const entries = [];
@@ -1676,7 +1742,7 @@ app.get('/notify-sw.js', (req, res) => {
 // 📺 المشاهدة: غرف مشاهدة يوتيوب (3 غرف كحد أقصى، لكل غرفة فيديو واحد)
 //   - صاحب الغرفة بيتحكم بالتشغيل والإيقاف والتقديم والباقي بيتابعوا معه بنفس اللحظة
 //   - صاحب الغرفة بيطرد أي حدا أو بيسكّر الغرفة، والشات جوّاها خاص بأعضائها بس
-//   - الغرفة بتتسكّر لحالها إذا صاحبها طلع وما رجع خلال 30 ثانية
+//   - الغرفة بتضل شغالة حتى لو صاحبها طلع (طالما في حدا فيها)، وبتتسكّر لحالها لما تفضى 30 ثانية
 // ==========================================================================
 const WT_MAX_ROOMS = 3, WT_GRACE = 30000, WT_CHAT_KEEP = 40, WT_MAX_MEMBERS = 60;
 const wtRooms = new Map();            // id -> غرفة
@@ -1705,8 +1771,9 @@ function wtRemove(sid) {
   const rid = wtOf.get(sid); if (!rid) return;
   wtOf.delete(sid);
   const r = wtRooms.get(rid); if (!r) return;
-  const m = r.members.get(sid); r.members.delete(sid);
-  if (m && m.tk === r.tk && ![...r.members.values()].some(x => x.tk === r.tk)) {
+  r.members.delete(sid);
+  // الغرفة بتضل شغالة طالما في حدا فيها (حتى لو صاحبها طلع). لما تفضى بنعطيها مهلة وبعدها بتنسكّر
+  if (r.members.size === 0) {
     clearTimeout(r.timer);
     r.timer = setTimeout(() => wtClose(r, 'owner_left'), WT_GRACE);
   }
@@ -2418,7 +2485,8 @@ io.on('connection', (socket) => {
       if (r.members.size >= WT_MAX_MEMBERS) return reply({ ok: false, reason: 'crowd' });
       wtRemove(socket.id);
       r.members.set(socket.id, { tk: p.tokenHash, name: p.name }); wtOf.set(socket.id, r.id);
-      if (p.tokenHash === r.tk) { clearTimeout(r.timer); r.ownerName = p.name; }
+      clearTimeout(r.timer);
+      if (p.tokenHash === r.tk) r.ownerName = p.name;
     }
     wtSendMembers(r); wtBroadcastRooms();
     reply({ ok: true, room: wtPub(r), owner: p.tokenHash === r.tk, t: wtNow(r), playing: r.state.playing, chat: r.chat.slice(-30), members: wtMembers(r) });
@@ -2471,7 +2539,7 @@ io.on('connection', (socket) => {
     if (!p || !r || !data || p.muted || effFrozen(p)) return;
     const text = cleanText(data.text, 200);
     if (!text || wtThrottle('chat', 800)) return;
-    const msg = { mid: wtMid(p.tokenHash), from: p.name, text, ts: Date.now() };
+    const msg = { mid: wtMid(p.tokenHash), from: p.name, text, ts: Date.now(), av: avRef(p.tokenHash) || undefined };
     r.chat.push(msg); if (r.chat.length > WT_CHAT_KEEP) r.chat.shift();
     wtEmit(r, 'watch:chat', msg);
   });
@@ -2861,8 +2929,71 @@ io.on('connection', (socket) => {
       displayName = `${label} ${player.name}`;
     }
 
-    emitAll('chatMessage', { name: displayName, message, system: false, color: player.color, fx: fxOf(player), rawName: player.name, meta: metaOf(player) });
+    emitAll('chatMessage', { id: ++chatSeq, name: displayName, message, system: false, color: player.color, fx: fxOf(player), rawName: player.name, meta: metaOf(player) });
     onChat(player, message);
+  });
+
+  // 🖼️ صورة بالشات: بتنبعت للكل مباشرة (ما بتنحفظ عند السيرفر)
+  socket.on('chat:image', (data, cb) => {
+    const reply = (r) => { if (typeof cb === 'function') cb(r); };
+    const player = players.get(socket.id);
+    if (!player || !data || effFrozen(player)) return reply({ ok: false, reason: 'muted' });
+    if (effMuted(player)) {
+      socket.emit('chatMessage', { system: true, message: (roomState.isMutedAll && !player.muted) ? '🔇 الشات مقفل حالياً، الأدمن فقط يستطيع الكتابة.' : '🔇 أنت ممنوع من الكتابة في الشات.' });
+      return reply({ ok: false, reason: 'muted' });
+    }
+    const im = parseImg(data.img, 480000);
+    if (!im) return reply({ ok: false, reason: 'bad' });
+    const k = 'img:' + player.tokenHash, now = Date.now();
+    if (now - (avLast.get(k) || 0) < 4000) return reply({ ok: false, reason: 'fast' });
+    avLast.set(k, now);
+    const label = adminLabel(player);
+    const displayName = label ? `${label} ${player.name}` : player.name;
+    emitAll('chatMessage', { id: ++chatSeq, name: displayName, message: '', img: data.img, system: false, color: player.color, fx: fxOf(player), rawName: player.name, meta: metaOf(player) });
+    onChat(player, '🖼 صورة');
+    reply({ ok: true });
+  });
+
+  // 🗑️ الأدمن الأساسي بيحذف أي رسالة من الشات عند الكل
+  socket.on('chat:delete', (data) => {
+    if (!isOwner() || !data) return;
+    const id = Number(data.id); if (!Number.isFinite(id)) return;
+    emitAll('chat:deleted', { id });
+  });
+
+  // 🖼️ الأفتار
+  socket.on('avatar:set', (data, cb) => {
+    const reply = (r) => { if (typeof cb === 'function') cb(r); };
+    const p = players.get(socket.id);
+    if (!p || !data) return reply({ ok: false, reason: 'bad' });
+    const im = parseImg(data.img, 60000);
+    if (!im) return reply({ ok: false, reason: 'bad' });
+    const k = 'av:' + p.tokenHash, now = Date.now();
+    if (now - (avLast.get(k) || 0) < 3000) return reply({ ok: false, reason: 'fast' });
+    avLast.set(k, now);
+    const old = avatars.get(p.tokenHash);
+    avatars.set(p.tokenHash, { v: (old ? old.v : 0) + 1, m: im.mime, d: im.b64, ts: now, buf: im.buf });
+    avByKey.set(avKeyOf(p.tokenHash), p.tokenHash);
+    avTrim(); saveAvatars();
+    const ref = avRef(p.tokenHash);
+    emitToToken(p.tokenHash, 'avatar:mine', { ref });
+    updatePlayersList();
+    reply({ ok: true, ref });
+  });
+  socket.on('avatar:remove', (_d, cb) => {
+    const p = players.get(socket.id); if (!p) return;
+    if (avatars.delete(p.tokenHash)) { avByKey.delete(avKeyOf(p.tokenHash)); saveAvatars(); }
+    emitToToken(p.tokenHash, 'avatar:mine', { ref: '' });
+    updatePlayersList();
+    if (typeof cb === 'function') cb({ ok: true });
+  });
+
+  // 📢 الأدمن الأساسي بيطفي/بيشغّل رسالة «شو الجديد»
+  socket.on('admin:whatsnew:set', (data) => {
+    if (!isOwner() || !data || typeof data.on !== 'boolean') return;
+    wn.on = data.on; savePersisted();
+    players.forEach(q => io.to(q.id).emit('whatsnew:state', wnState()));
+    emitToOwners('admin:whatsnew_state', wnState());
   });
 
   // ==========================================
@@ -2900,6 +3031,14 @@ io.on('connection', (socket) => {
 
     reevaluateGated();
   });
+});
+
+app.get('/avatar/:ref', (req, res) => {
+  const [key, v] = String(req.params.ref || '').split('.');
+  const tk = avByKey.get(key), a = tk && avatars.get(tk);
+  if (!a) return res.status(404).end();
+  res.set({ 'Content-Type': a.m, 'X-Content-Type-Options': 'nosniff', 'Cache-Control': String(a.v) === v ? 'public, max-age=31536000, immutable' : 'public, max-age=60' });
+  res.end(a.buf);
 });
 
 app.get('/ping', (req, res) => res.status(200).send('alive'));
