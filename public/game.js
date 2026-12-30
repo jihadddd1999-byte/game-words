@@ -178,9 +178,10 @@ function highlightSpecialWords(text) {
 }
 
 // إضافة رسالة جديدة للشات
-function addChatMessage({ name, message, system = false, color = null, time = '', fx = null, rawName = '', meta = null }) {
+function addChatMessage({ name, message, system = false, color = null, time = '', fx = null, rawName = '', meta = null, id = null, img = null }) {
   const div = document.createElement('div');
   div.classList.add('chat-message');
+  if (id != null && !system) div.dataset.mid = id;
 
   if (!time) {
     const now = new Date();
@@ -208,15 +209,20 @@ function addChatMessage({ name, message, system = false, color = null, time = ''
     if (meta && meta.cc && /^cc_[a-z]+$/.test(meta.cc)) messageSpan.classList.add(meta.cc);
     messageSpan.innerHTML = highlightSpecialWords(message);
 
+    const avEl = (window.wgAvEl && meta && meta.av) ? window.wgAvEl(meta.av, 'wg-av-chat') : null;
+    if (avEl) div.appendChild(avEl);
     div.appendChild(nameSpan);
-    div.appendChild(document.createTextNode(' : '));
-    div.appendChild(messageSpan);
+    if (!(typeof img === 'string' && img)) div.appendChild(document.createTextNode(' : '));
+    if (typeof img === 'string' && /^data:image\/(jpeg|png|webp);base64,[A-Za-z0-9+/=]+$/.test(img)) {
+      const pic = new Image(); pic.className = 'wg-cimg'; pic.alt = 'صورة'; pic.src = img; div.appendChild(pic);
+    } else div.appendChild(messageSpan);
 
     const timeSpan = document.createElement('span');
     timeSpan.textContent = ` [${time}]`;
     timeSpan.style.fontSize = '10px';
     timeSpan.style.color = '#888';
     div.appendChild(timeSpan);
+    if (id != null) { const del = document.createElement('button'); del.type = 'button'; del.className = 'wg-del'; del.title = 'حذف الرسالة'; del.setAttribute('aria-label', 'حذف الرسالة'); del.textContent = '🗑️'; div.appendChild(del); }
   }
 
   chatMessages.appendChild(div);
@@ -373,7 +379,9 @@ socket.on('chatMessage', data => {
     time: data.time || '',
     fx: data.fx || null,
     rawName: data.rawName || '',
-    meta: data.meta || null
+    meta: data.meta || null,
+    id: data.id != null ? data.id : null,
+    img: data.img || null
   });
 });
 
@@ -3641,7 +3649,7 @@ socket.on('gate:approved', (d) => {
     <div class="pg-sec pg-box pg-hero-box pf ${eq.pf || ''}">
       <div class="pg-hero">
         <div class="pg-ring t${tier}"><svg viewBox="0 0 100 100"><circle class="bgc" cx="50" cy="50" r="44" fill="none" stroke-width="8"/><circle class="fgc" cx="50" cy="50" r="44" fill="none" stroke-width="8" stroke-linecap="round" stroke-dasharray="${C.toFixed(1)}" stroke-dashoffset="${(C * (1 - frac)).toFixed(1)}"/></svg><div class="lvn"><div><b>${s.lv}</b><span>المستوى</span></div></div></div>
-        <div style="min-width:0"><div class="pg-name">${nameP}</div><div class="pg-xp">${s.need ? `${nf(s.cur)} / ${nf(s.need)} خبرة للمستوى ${s.lv + 1}` : 'وصلت لأعلى مستوى 👑'}</div></div>
+        <div class="wg-prof-av">${window.wgAvBtnHtml ? window.wgAvBtnHtml() : ''}<div style="min-width:0"><div class="pg-name">${nameP}</div><div class="pg-xp">${s.need ? `${nf(s.cur)} / ${nf(s.need)} خبرة للمستوى ${s.lv + 1}` : 'وصلت لأعلى مستوى 👑'}</div></div></div>
       </div>
       ${buffs.length ? `<div class="pg-active">${buffs.join('')}</div>` : ''}
       <div class="pg-stats">
@@ -3678,7 +3686,7 @@ socket.on('gate:approved', (d) => {
     <div class="pg-sec pg-box pg-hero-box pf ${d.pf || ''}">
       <div class="pg-hero">
         <div class="pg-ring t${tier}"><svg viewBox="0 0 100 100"><circle class="bgc" cx="50" cy="50" r="44" fill="none" stroke-width="8"/><circle class="fgc" cx="50" cy="50" r="44" fill="none" stroke-width="8" stroke-linecap="round" stroke-dasharray="${C.toFixed(1)}" stroke-dashoffset="${(C * (1 - frac)).toFixed(1)}"/></svg><div class="lvn"><div><b>${d.lv}</b><span>المستوى</span></div></div></div>
-        <div style="min-width:0"><div class="pg-name">${nameP}</div><div class="pg-xp">نقاطه بالجولة: ${nf(d.score)} · فوز: ${nf(d.wins)}</div></div>
+        <div class="wg-prof-av">${window.wgAvHtml ? window.wgAvHtml(d.meta && d.meta.av, 'wg-av-prof') : ''}<div style="min-width:0"><div class="pg-name">${nameP}</div><div class="pg-xp">نقاطه بالجولة: ${nf(d.score)} · فوز: ${nf(d.wins)}</div></div></div>
       </div>
       <div class="pg-stats">
         <div class="pg-st"><b>🔥 ${d.streak}</b><span>السلسلة${d.best > d.streak ? ' (أفضل ' + d.best + ')' : ''}</span></div>
@@ -4454,6 +4462,7 @@ socket.on('gate:approved', (d) => {
   const R = { list: [], me: '', max: 3 };
   let root = null, V = {}, mode = null, room = null, vid = null, player = null, ready = false, role = 'solo';
   let pollT = null, lastSent = null, want = null, title = '', unread = 0, members = [], myMid = '', bigOn = false;
+  let minim = null, pendingNote = '';   // تصغير: بنحفظ مكانك والفيديو بيوقف عندك بس
   const reasons = { full: 'وصلنا الحد الأقصى (3 غرف مفتوحة). استنى لحد ما وحدة تنسكّر.', have: 'عندك غرفة مفتوحة أصلاً، افتحها من القائمة تحت.', badvid: 'الرابط مش صحيح.', muted: 'ما بتقدر وأنت ممنوع.', fast: 'استنى ثواني وجرّب.', gone: 'الغرفة انسكرت.', banned: 'صاحب الغرفة منعك من دخولها.', crowd: 'الغرفة ممتلئة.', bad: 'صار خطأ، جرّب مرة ثانية.' };
   const closedMsg = { closed: 'صاحب الغرفة سكّر الغرفة.', owner_left: 'صاحب الغرفة طلع وانسكرت الغرفة.', admin: 'الأدمن سكّر الغرفة.' };
 
@@ -4506,7 +4515,7 @@ socket.on('gate:approved', (d) => {
         <div class="wt-card wt-in"><h3>🎬 الغرف المفتوحة <span class="wt-cnt"></span></h3><div class="wt-rooms"></div></div>
       </div>
       <div class="wt-view wt-watch" hidden>
-        <div class="wt-hd"><button class="wt-b" data-a="exit" type="button">→ خروج</button><h2><span class="wt-ttl">مقطع يوتيوب</span><small class="wt-sub"></small></h2></div>
+        <div class="wt-hd"><button class="wt-b" data-a="exit" type="button">→ خروج</button><button class="wt-b" data-a="min" type="button" title="بيوقف الفيديو عندك وبترجع تكمل من نفس المكان">⏸ تصغير</button><h2><span class="wt-ttl">مقطع يوتيوب</span><small class="wt-sub"></small></h2></div>
         <div class="wt-frame"><div id="wt-yt"></div><div class="wt-shield"></div><div class="wt-ov"></div></div>
         <div class="wt-bar">
           <div class="wt-vol"><button class="wt-b sq" data-a="mute" type="button" aria-label="كتم">🔊</button><input type="range" min="0" max="100" step="1" aria-label="مستوى الصوت"></div>
@@ -4553,6 +4562,7 @@ socket.on('gate:approved', (d) => {
     if (a === 'close') closeRoot();
     else if (a === 'play') doPlay();
     else if (a === 'exit') exitWatch();
+    else if (a === 'min') minimize();
     else if (a === 'mute') { LS('wtMute', LS('wtMute') === '1' ? '0' : '1'); applyVol(); }
     else if (a === 'big') setBig(!bigOn);
     else if (a === 'sync') resync();
@@ -4569,17 +4579,41 @@ socket.on('gate:approved', (d) => {
   }
 
   // ---------- فتح/إغلاق مع الأنميشن ----------
+  function paintBtn() { btn.textContent = minim ? '▶ كمّل المشاهدة' : '📺 المشاهدة'; btn.classList.toggle('wt-min', !!minim); }
+  function minimize() {
+    if (!mode || !root) return;
+    let t = 0; try { if (player && ready) t = player.getCurrentTime() || 0; } catch (e) {}
+    if (!t && want) t = want.t || 0;
+    minim = { mode, vid, t, title, roomId: room ? room.id : null };
+    teardownPlayer();                                   // بيوقف الفيديو عندك بس، والغرفة بتكمل للباقي
+    setBig(false); closeChat();
+    hide(root); document.documentElement.classList.remove('wt-open');
+    paintBtn();
+  }
+  function resumeMin() {
+    const m = minim;
+    document.documentElement.classList.add('wt-open'); show(root);
+    if (m.mode === 'solo' || !m.roomId) { minim = null; paintBtn(); enter('solo', m.vid, m.t, true); return; }
+    socket.emit('watch:join', { id: m.roomId }, (r) => {
+      minim = null; paintBtn();
+      if (!r || !r.ok) { room = null; teardown(false); showLobby(r && r.reason === 'banned' ? reasons.bad : 'الغرفة انسكرت وانت مصغّر.', 'err'); return; }
+      room = r.room; members = r.members || [];
+      enter(r.owner ? 'host' : 'guest', room.vid, r.t || 0, r.playing, r.chat);
+    });
+  }
   function openRoot() {
     if (!root) build();
+    if (minim) { resumeMin(); return; }
     btn.classList.remove('wt-pulse'); void btn.offsetWidth; btn.classList.add('wt-pulse');
     document.documentElement.classList.add('wt-open');
     root.classList.remove('wt-intro'); void root.offsetWidth; root.classList.add('wt-intro');
     V.lobby.querySelectorAll('.wt-in').forEach(n => { n.style.animation = 'none'; void n.offsetWidth; n.style.animation = ''; });
-    showLobby(); show(root);
+    showLobby(pendingNote, pendingNote ? 'err' : ''); pendingNote = ''; show(root);
     setTimeout(() => { if (root) root.classList.remove('wt-intro'); }, 1700);
     socket.emit('watch:rooms', null, (d) => { if (d) { Object.assign(R, d); renderRooms(); } });
   }
   function closeRoot() {
+    minim = null; paintBtn();
     teardown(true);
     if (root) hide(root);
     document.documentElement.classList.remove('wt-open');
@@ -4645,7 +4679,7 @@ socket.on('gate:approved', (d) => {
     V.extra.hidden = guest; V.sync.hidden = !guest; V.fab.hidden = mode === 'solo';
     V.share.textContent = host ? '🔕 سكّر الغرفة (رجوع لحالي)' : '👥 افتح للجميع';
     V.host.hidden = !host;
-    const exitBtn = root.querySelector('[data-a=exit]'); exitBtn.textContent = host ? '→ سكّر الغرفة وطلّع' : '→ خروج';
+    const exitBtn = root.querySelector('[data-a=exit]'); exitBtn.textContent = host ? (members.length > 1 ? '→ اطلع (الغرفة تكمل)' : '→ سكّر الغرفة وطلّع') : '→ خروج';
     if (host) renderMembers();
     V.shield = V.shield || root.querySelector('.wt-shield'); V.shield.style.display = guest ? 'block' : 'none';
     paintBadge();
@@ -4732,13 +4766,13 @@ socket.on('gate:approved', (d) => {
 
   socket.on('watch:state', (d) => { if (mode === 'guest' && d) applyState(Number(d.t) || 0, !!d.playing); });
   socket.on('watch:video', (d) => {
-    if (mode !== 'guest' || !d || !/^[A-Za-z0-9_-]{11}$/.test(d.vid || '')) return;
+    if (mode !== 'guest' || minim || !d || !/^[A-Za-z0-9_-]{11}$/.test(d.vid || '')) return;
     vid = d.vid; title = ''; V.ttl.textContent = 'مقطع يوتيوب'; want = { t: 0, playing: true, at: Date.now() };
     if (player && ready) { try { player.loadVideoById({ videoId: vid, startSeconds: 0 }); } catch (e) {} } else mountPlayer(vid, 0, true);
   });
   socket.on('watch:members', (d) => { if (!d) return; members = d.list || []; if (mode === 'host' || mode === 'guest') paintMode(); });
-  socket.on('watch:closed', (d) => { if (mode === 'host' || mode === 'guest') { const m = closedMsg[d && d.reason] || 'انسكرت الغرفة.'; room = null; teardown(false); if (root) showLobby(m, 'err'); } });
-  socket.on('watch:kicked', () => { room = null; teardown(false); if (root) showLobby('صاحب الغرفة أخرجك من الغرفة.', 'err'); });
+  socket.on('watch:closed', (d) => { if (mode === 'host' || mode === 'guest') { const m = closedMsg[d && d.reason] || 'انسكرت الغرفة.'; if (minim) { minim = null; paintBtn(); pendingNote = m; } room = null; teardown(false); if (root) showLobby(m, 'err'); } });
+  socket.on('watch:kicked', () => { if (minim) { minim = null; paintBtn(); pendingNote = 'صاحب الغرفة أخرجك من الغرفة.'; } room = null; teardown(false); if (root) showLobby('صاحب الغرفة أخرجك من الغرفة.', 'err'); });
 
   // ---------- أزرار داخل المشاهدة ----------
   function doNewVideo() {
@@ -4762,10 +4796,7 @@ socket.on('gate:approved', (d) => {
       socket.emit('watch:close', {}, () => {}); room = null; mode = 'solo'; members = []; paintMode();
     }
   }
-  function exitWatch() {
-    if (mode === 'host' && members.length > 1 && !confirm('بدك تسكّر الغرفة؟ كل اللي فيها رح يطلعوا.')) return;
-    teardown(true); showLobby();
-  }
+  function exitWatch() { minim = null; paintBtn(); teardown(true); showLobby(); }
   function setBig(on) {
     bigOn = !!on; V.watch.classList.toggle('big', bigOn);
     try {
@@ -4781,7 +4812,8 @@ socket.on('gate:approved', (d) => {
   }
   // leave=true: بنبلّغ السيرفر (صاحب الغرفة بيسكّرها، والضيف بيطلع منها)
   function teardown(leave) {
-    if (leave && room) { if (mode === 'host') socket.emit('watch:close', {}, () => {}); else socket.emit('watch:leave'); }
+    // صاحب الغرفة لما يطلع والغرفة فيها ناس: الغرفة بتكمل لهم. لو لحاله بتنسكّر
+    if (leave && room) { if (mode === 'host' && members.length <= 1) socket.emit('watch:close', {}, () => {}); else socket.emit('watch:leave'); }
     teardownPlayer();
     if (V.watch) { setBig(false); closeChat(); }
     mode = null; room = null; vid = null; members = [];
@@ -4791,7 +4823,7 @@ socket.on('gate:approved', (d) => {
   function addChat(m) {
     if (!m || typeof m.text !== 'string') return;
     const mine = m.mid === myMid;
-    const d = E('div', 'wt-m' + (mine ? ' me' : '')); d.appendChild(E('b', '', mine ? 'أنا' : String(m.from || '').slice(0, 20))); d.appendChild(E('div', '', m.text));
+    const d = E('div', 'wt-m' + (mine ? ' me' : '')); const bn = E('b'); const av = window.wgAvEl ? window.wgAvEl(m.av, 'wg-av-watch') : null; if (av) bn.appendChild(av); bn.appendChild(document.createTextNode(mine ? 'أنا' : String(m.from || '').slice(0, 20))); d.appendChild(bn); d.appendChild(E('div', '', m.text));
     V.msgs.appendChild(d);
     while (V.msgs.childNodes.length > 80) V.msgs.removeChild(V.msgs.firstChild);
     V.msgs.scrollTop = V.msgs.scrollHeight;
@@ -5111,4 +5143,279 @@ socket.on('gate:approved', (d) => {
     sw.style.gridRow = `span ${free}`; sw.classList.toggle('one', free === 1);
   };
   document.addEventListener('nf:vis', fitSw); fitSw();
+})();
+
+// ============================================================
+// 🖼️ الأفتارات + صور الشات + 🗑️ حذف الرسائل (للأدمن الأساسي) + 📢 رسالة «شو الجديد»
+// اللعبة ما بتوصل لمعرض صورك: المتصفح بيفتح نافذة اختيار الصور وبيعطي اللعبة الصورة اللي اخترتها بس.
+// ============================================================
+(() => {
+  const LS = (k, v) => { try { if (v === undefined) return localStorage.getItem(k); if (v === null) localStorage.removeItem(k); else localStorage.setItem(k, v); } catch (e) {} return null; };
+  const E = (t, c, h) => { const x = document.createElement(t); if (c) x.className = c; if (h != null) x.textContent = h; return x; };
+  const show = (el) => { el.classList.add('wg-on'); try { if (el.showPopover && !el.matches(':popover-open')) el.showPopover(); } catch (e) {} };
+  const hide = (el) => { el.classList.remove('wg-on'); try { if (el.hidePopover && el.matches(':popover-open')) el.hidePopover(); } catch (e) {} };
+  const mkTop = (id) => { const d = E('div'); d.id = id; d.setAttribute('popover', 'manual'); document.body.appendChild(d); return d; };
+  const validRef = (r) => typeof r === 'string' && /^[0-9a-f]{10}\.\d{1,9}$/.test(r);
+  let myRef = '';
+
+  const css = document.createElement('style');
+  css.textContent = `
+  .wg-av { display: inline-block; vertical-align: middle; border-radius: 50%; object-fit: cover; background: #1b2233; border: 1.5px solid rgba(255,255,255,.28); box-shadow: 0 1px 4px rgba(0,0,0,.45); cursor: zoom-in; flex: none; }
+  .wg-av-chat { width: 32px; height: 32px; margin: 0 0 0 7px; }
+  .wg-av-watch { width: 26px; height: 26px; margin: 0 0 0 6px; }
+  .wg-av-prof { width: 64px; height: 64px; border-width: 2px; }
+  .wg-prof-av { display: flex; align-items: center; gap: 12px; min-width: 0; }
+  .wg-av-btn { all: unset; box-sizing: border-box; cursor: pointer; position: relative; width: 64px; height: 64px; border-radius: 50%; flex: none; display: inline-flex; align-items: center; justify-content: center; font-size: 1.7rem; background: rgba(255,255,255,.08); border: 2px dashed rgba(255,255,255,.35); color: inherit; overflow: visible; }
+  .wg-av-btn img { width: 100%; height: 100%; border-radius: 50%; object-fit: cover; border: 2px solid rgba(255,255,255,.4); box-sizing: border-box; }
+  .wg-av-btn .cam { position: absolute; bottom: -4px; left: -4px; width: 24px; height: 24px; border-radius: 50%; background: #2c3a5a; border: 1px solid rgba(255,255,255,.5); font-size: .8rem; display: flex; align-items: center; justify-content: center; }
+  .wg-av-btn:hover { filter: brightness(1.15); } .wg-av-btn:focus-visible { outline: 2px solid #8ad3c8; outline-offset: 3px; }
+  .wg-cimg { display: block; max-width: min(230px, 70%); max-height: 260px; margin-top: 5px; border-radius: 12px; cursor: zoom-in; border: 1px solid rgba(255,255,255,.22); background: #111; }
+  .wg-del { display: none; margin-inline-start: 6px; cursor: pointer; font-size: 12px; opacity: .6; border: 0; background: none; padding: 0 2px; color: inherit; }
+  .wg-del:hover { opacity: 1; }
+  body.wg-owner .wg-del { display: inline; }
+  .wg-imgbtn { all: unset; box-sizing: border-box; cursor: pointer; flex: none; display: inline-flex; align-items: center; justify-content: center; min-width: 40px; padding: 0 8px; border-radius: 10px; font-size: 1.15rem; background: rgba(255,255,255,.1); border: 1px solid rgba(255,255,255,.22); color: inherit; }
+  .wg-imgbtn:hover { background: rgba(255,255,255,.2); } .wg-imgbtn:focus-visible { outline: 2px solid #8ad3c8; }
+  #wg-light, #wg-av-dlg, #wg-av-note, #wg-img-dlg, #wg-wn { font-family: inherit; direction: rtl; position: fixed; inset: 0; width: 100vw; height: 100vh; height: 100dvh; max-width: none; max-height: none; margin: 0; padding: 14px; border: 0; background: rgba(4,6,12,.82); display: none; align-items: center; justify-content: center; box-sizing: border-box; overflow: auto; color: #e8edf6; }
+  #wg-light { z-index: 10120; background: rgba(0,0,0,.9); cursor: zoom-out; } #wg-av-dlg { z-index: 10100; } #wg-img-dlg { z-index: 10100; } #wg-av-note { z-index: 10110; } #wg-wn { z-index: 10092; }
+  #wg-light.wg-on, #wg-av-dlg.wg-on, #wg-av-note.wg-on, #wg-img-dlg.wg-on, #wg-wn.wg-on { display: flex; animation: wgFade .2s ease-out; }
+  @keyframes wgFade { from { opacity: 0; } to { opacity: 1; } }
+  #wg-light img { max-width: 96vw; max-height: 92vh; border-radius: 12px; box-shadow: 0 10px 40px rgba(0,0,0,.7); }
+  .wg-box { width: min(380px, 100%); box-sizing: border-box; padding: 18px 16px; border-radius: 22px; background: linear-gradient(160deg, #1b2438, #121a2a); border: 1px solid rgba(255,255,255,.14); box-shadow: 0 16px 50px rgba(0,0,0,.6); display: flex; flex-direction: column; gap: 12px; text-align: center; max-height: 94vh; overflow-y: auto; }
+  .wg-box h2 { margin: 0; font-size: 1.15rem; font-weight: 800; } .wg-box p { margin: 0; font-size: .86rem; line-height: 1.7; color: #c3cde0; text-align: right; }
+  .wg-box .wg-ic { font-size: 2.4rem; line-height: 1; }
+  .wg-row { display: flex; gap: 8px; justify-content: center; flex-wrap: wrap; }
+  .wg-b { all: unset; box-sizing: border-box; cursor: pointer; min-height: 40px; padding: 0 16px; border-radius: 12px; font-weight: 700; font-size: .9rem; display: inline-flex; align-items: center; justify-content: center; gap: 6px; background: rgba(255,255,255,.1); border: 1px solid rgba(255,255,255,.2); color: #e8edf6; transition: transform .12s ease, filter .15s; }
+  .wg-b:hover { filter: brightness(1.2); } .wg-b:active { transform: scale(.96); } .wg-b:focus-visible { outline: 2px solid #8ad3c8; outline-offset: 2px; }
+  .wg-b.pri { background: linear-gradient(135deg, #8ad3c8, #6cc0b4); color: #0b1a18; border-color: transparent; } .wg-b.warn { background: rgba(239,139,122,.15); border-color: rgba(239,139,122,.5); color: #ffd9d2; }
+  .wg-b:disabled { opacity: .45; cursor: default; }
+  .wg-crop { position: relative; width: 192px; height: 192px; margin: 0 auto; border-radius: 50%; overflow: hidden; touch-action: none; cursor: grab; background: #0b0f18; border: 3px solid rgba(138,211,200,.6); }
+  .wg-crop canvas { width: 100%; height: 100%; display: block; }
+  .wg-chk { display: flex; align-items: center; gap: 8px; font-size: .84rem; cursor: pointer; justify-content: center; color: #c3cde0; } .wg-chk input { width: 18px; height: 18px; accent-color: #8ad3c8; }
+  .wg-msg { min-height: 1.2em; font-size: .82rem; color: #f2a698; }
+  .wg-prev { max-width: 100%; max-height: 46vh; margin: 0 auto; border-radius: 14px; border: 1px solid rgba(255,255,255,.2); }
+  .wg-wn-list { display: flex; flex-direction: column; gap: 8px; text-align: right; }
+  .wg-wn-list div { display: flex; gap: 10px; align-items: flex-start; padding: 9px 10px; border-radius: 14px; background: rgba(255,255,255,.06); font-size: .86rem; line-height: 1.6; } .wg-wn-list b { color: #f1c97a; } .wg-wn-list i { font-style: normal; font-size: 1.35rem; line-height: 1.2; }
+  input[type=range].wg-rng { width: 100%; accent-color: #8ad3c8; direction: ltr; }
+  @media (prefers-reduced-motion: reduce) { #wg-light.wg-on, #wg-av-dlg.wg-on, #wg-av-note.wg-on, #wg-img-dlg.wg-on, #wg-wn.wg-on { animation: none; } }
+  `;
+  document.head.appendChild(css);
+
+  // ---------- أدوات الأفتار ----------
+  window.wgAvEl = (ref, cls) => {
+    if (!validRef(ref)) return null;
+    const im = new Image(); im.className = 'wg-av ' + (cls || ''); im.alt = ''; im.loading = 'lazy'; im.decoding = 'async'; im.src = '/avatar/' + ref; im.dataset.zoom = '1';
+    im.onerror = () => { im.style.display = 'none'; };
+    return im;
+  };
+  window.wgAvHtml = (ref, cls) => validRef(ref) ? `<img class="wg-av ${cls || ''}" alt="" loading="lazy" decoding="async" src="/avatar/${ref}" data-zoom="1" onerror="this.style.display='none'">` : '';
+  window.wgMyAvRef = () => myRef;
+
+  // ---------- تكبير الصور ----------
+  let light = null;
+  function lightbox(src) {
+    if (!light) { light = mkTop('wg-light'); light.addEventListener('click', () => { hide(light); light.innerHTML = ''; }); document.addEventListener('keydown', (e) => { if (e.key === 'Escape' && light.classList.contains('wg-on')) { hide(light); light.innerHTML = ''; } }); }
+    light.innerHTML = ''; const im = new Image(); im.alt = ''; im.src = src; light.appendChild(im); show(light);
+  }
+  document.addEventListener('click', (e) => {
+    const t = e.target;
+    if (t && t.tagName === 'IMG' && (t.classList.contains('wg-cimg') || (t.classList.contains('wg-av') && t.dataset.zoom))) { e.preventDefault(); lightbox(t.currentSrc || t.src); return; }
+    const d = t && t.closest && t.closest('.wg-del');
+    if (d) { const m = d.closest('.chat-message'); if (m && m.dataset.mid) socket.emit('chat:delete', { id: Number(m.dataset.mid) }); }
+    const pk = t && t.closest && t.closest('[data-avpick]');
+    if (pk) openAvatar();
+  });
+  socket.on('chat:deleted', (d) => {
+    if (!d) return;
+    document.querySelectorAll('.chat-message[data-mid="' + Number(d.id) + '"]').forEach(n => n.remove());
+  });
+  // زر الحذف بيظهر للأدمن الأساسي فقط
+  setInterval(() => { try { document.body.classList.toggle('wg-owner', !!(window.__isOwner && window.__isOwner())); } catch (e) {} }, 1200);
+
+  // ---------- معالجة الصور (بتتم كلها عند اللاعب قبل الإرسال) ----------
+  async function loadImg(file) {
+    if (!file || !/^image\//.test(file.type || '') || file.size > 25e6) throw new Error('bad');
+    if (window.createImageBitmap) { try { return await createImageBitmap(file, { imageOrientation: 'from-image' }); } catch (e) {} }
+    return await new Promise((res, rej) => { const u = URL.createObjectURL(file); const im = new Image(); im.onload = () => { URL.revokeObjectURL(u); res(im); }; im.onerror = () => { URL.revokeObjectURL(u); rej(new Error('bad')); }; im.src = u; });
+  }
+  const dim = (im) => [im.naturalWidth || im.width, im.naturalHeight || im.height];
+  function pickFile(cb) {
+    const inp = document.createElement('input'); inp.type = 'file'; inp.accept = 'image/*'; inp.style.display = 'none';
+    inp.addEventListener('change', () => { const f = inp.files && inp.files[0]; inp.remove(); if (f) cb(f); });
+    document.body.appendChild(inp); inp.click();
+  }
+
+  // ---------- 🖼️ اختيار الأفتار ----------
+  let dlg = null, note = null, noteTimer = null;
+  function openAvatar() {
+    if (!dlg) { dlg = mkTop('wg-av-dlg'); dlg.addEventListener('keydown', (e) => { if (e.key === 'Escape') hide(dlg); }); }
+    const st = { img: null, w: 1, h: 1, zoom: 1, ox: 0, oy: 0 };
+    const S = 192;
+    dlg.innerHTML = `<div class="wg-box" role="dialog" aria-modal="true" aria-label="اختيار الأفتار">
+      <div class="wg-ic">🖼️</div><h2>أفتارك</h2>
+      <div class="wg-step0">
+        <p>اختار صورة من جهازك لتظهر جنب اسمك بالشات وبملفك الشخصي وبشات المشاهدة. اللعبة بتاخد الصورة اللي بتختارها بس، وما بتوصل لباقي صورك.</p>
+        <div class="wg-row" style="margin-top:10px"><button class="wg-b pri" data-k="pick" type="button">📷 اختر صورة من جهازك</button>${myRef ? '<button class="wg-b warn" data-k="rm" type="button">🗑️ إزالة أفتاري</button>' : ''}<button class="wg-b" data-k="x" type="button">إغلاق</button></div>
+      </div>
+      <div class="wg-step1" hidden>
+        <div class="wg-crop"><canvas width="${S}" height="${S}"></canvas></div>
+        <p style="text-align:center;margin-top:8px">اسحب الصورة لتضبط مكانها، وكبّرها أو صغّرها من المنزلق</p>
+        <input class="wg-rng" type="range" min="1" max="3" step="0.01" value="1" aria-label="تكبير">
+        <div class="wg-row" style="margin-top:6px"><button class="wg-b pri" data-k="ok" type="button">✔ اختيار</button><button class="wg-b" data-k="pick" type="button">صورة ثانية</button><button class="wg-b" data-k="x" type="button">إلغاء</button></div>
+      </div>
+      <div class="wg-msg" aria-live="polite"></div></div>`;
+    const q = (s) => dlg.querySelector(s), cv = q('canvas'), g = cv.getContext('2d'), msg = q('.wg-msg');
+    const draw = () => {
+      g.fillStyle = '#0b0f18'; g.fillRect(0, 0, S, S); if (!st.img) return;
+      const base = Math.max(S / st.w, S / st.h) * st.zoom, w = st.w * base, h = st.h * base;
+      st.ox = Math.min(Math.max(st.ox, -(w - S) / 2), (w - S) / 2); st.oy = Math.min(Math.max(st.oy, -(h - S) / 2), (h - S) / 2);
+      g.drawImage(st.img, (S - w) / 2 + st.ox, (S - h) / 2 + st.oy, w, h);
+    };
+    const crop = q('.wg-crop'); let drag = null;
+    crop.addEventListener('pointerdown', (e) => { drag = { x: e.clientX, y: e.clientY, ox: st.ox, oy: st.oy }; try { crop.setPointerCapture(e.pointerId); } catch (x) {} crop.style.cursor = 'grabbing'; });
+    crop.addEventListener('pointermove', (e) => { if (!drag) return; const k = S / crop.clientWidth; st.ox = drag.ox + (e.clientX - drag.x) * k; st.oy = drag.oy + (e.clientY - drag.y) * k; draw(); });
+    const end = () => { drag = null; crop.style.cursor = 'grab'; }; crop.addEventListener('pointerup', end); crop.addEventListener('pointercancel', end);
+    q('.wg-rng').addEventListener('input', (e) => { st.zoom = Number(e.target.value); draw(); });
+    const choose = () => pickFile(async (f) => {
+      msg.textContent = '';
+      try { const im = await loadImg(f); const [w, h] = dim(im); st.img = im; st.w = w; st.h = h; st.zoom = 1; st.ox = st.oy = 0; q('.wg-rng').value = '1'; q('.wg-step0').hidden = true; q('.wg-step1').hidden = false; draw(); }
+      catch (e) { msg.textContent = 'ما قدرت أقرأ هالصورة، جرّب صورة ثانية.'; }
+    });
+    dlg.onclick = (e) => {
+      const b = e.target.closest('[data-k]'); if (!b) { if (e.target === dlg) hide(dlg); return; }
+      const k = b.dataset.k;
+      if (k === 'x') hide(dlg);
+      else if (k === 'pick') choose();
+      else if (k === 'rm') socket.emit('avatar:remove', null, () => { hide(dlg); });
+      else if (k === 'ok') {
+        const out = document.createElement('canvas'); out.width = out.height = 96; const o = out.getContext('2d');
+        const base = Math.max(96 / st.w, 96 / st.h) * st.zoom, w = st.w * base, h = st.h * base, f = 96 / S;
+        o.fillStyle = '#fff'; o.fillRect(0, 0, 96, 96); o.drawImage(st.img, (96 - w) / 2 + st.ox * f, (96 - h) / 2 + st.oy * f, w, h);
+        let data = out.toDataURL('image/jpeg', 0.8); if (data.length > 50000) data = out.toDataURL('image/jpeg', 0.6);
+        confirmAvatar(data, msg);
+      }
+    };
+    show(dlg);
+  }
+  // رسالة النظام عند اعتماد الصورة (أول مرة ما بتتسكّر قبل 5 ثواني، وبتقدر تخفيها بعدين)
+  function confirmAvatar(data, msg) {
+    const first = LS('wgAvSeenV1') !== '1', hidden = LS('wgAvNoteHide') === '1';
+    const upload = () => {
+      msg.textContent = 'جاري الحفظ...';
+      socket.emit('avatar:set', { img: data }, (r) => {
+        if (r && r.ok) { LS('wgAvSeenV1', '1'); hide(dlg); }
+        else msg.textContent = r && r.reason === 'fast' ? 'استنى ثواني وجرّب مرة ثانية.' : 'ما انحفظت الصورة، جرّب صورة ثانية.';
+      });
+    };
+    if (hidden && !first) { upload(); return; }
+    if (!note) note = mkTop('wg-av-note');
+    note.innerHTML = `<div class="wg-box" role="alertdialog" aria-modal="true" aria-label="رسالة من النظام">
+      <div class="wg-ic">🛡️</div><h2>رسالة من نظام اللعبة</h2>
+      <p>لما تعتمد هالصورة كأفتار، بتنرفع لسيرفر اللعبة وبتظهر لكل اللاعبين جنب اسمك، وممكن للنظام يعرف محتواها. اللعبة ما بتوصل لمعرض صورك ولا لأي صورة غير اللي اخترتها هلق.<br>اختار صورة مناسبة، وفيك تغيّرها أو تشيلها بأي وقت.</p>
+      <label class="wg-chk"><input type="checkbox"> لا تظهر هذه الرسالة مرة أخرى</label>
+      <div class="wg-row"><button class="wg-b pri" data-k="go" type="button">موافق، استخدم الصورة</button><button class="wg-b" data-k="no" type="button">رجوع</button></div></div>`;
+    const go = note.querySelector('[data-k=go]'), no = note.querySelector('[data-k=no]'), chk = note.querySelector('input');
+    clearInterval(noteTimer);
+    if (first) {
+      let n = 5; go.disabled = true; no.disabled = true; go.textContent = `موافق (${n})`;
+      noteTimer = setInterval(() => { n--; if (n > 0) go.textContent = `موافق (${n})`; else { clearInterval(noteTimer); go.disabled = false; no.disabled = false; go.textContent = 'موافق، استخدم الصورة'; go.focus(); } }, 1000);
+    }
+    const close = () => { clearInterval(noteTimer); hide(note); };
+    note.onclick = (e) => { if (e.target === note && !go.disabled) close(); };
+    note.onkeydown = (e) => { if (e.key === 'Escape') { e.preventDefault(); if (!no.disabled) close(); } };
+    no.onclick = () => { if (!no.disabled) close(); };
+    go.onclick = () => { if (go.disabled) return; if (chk.checked) LS('wgAvNoteHide', '1'); close(); upload(); };
+    show(note); (first ? go : go).focus();
+  }
+  socket.on('avatar:mine', (d) => {
+    myRef = d && validRef(d.ref) ? d.ref : '';
+    document.querySelectorAll('.wg-av-btn').forEach(paintAvBtn);
+  });
+  function paintAvBtn(b) {
+    b.innerHTML = '';
+    if (myRef) { const im = new Image(); im.alt = 'أفتاري'; im.src = '/avatar/' + myRef; b.appendChild(im); } else b.appendChild(document.createTextNode('👤'));
+    b.appendChild(E('span', 'cam', '📷'));
+  }
+  window.wgAvBtnHtml = () => `<button class="wg-av-btn" type="button" data-avpick aria-label="اختيار الأفتار">${myRef ? `<img alt="أفتاري" src="/avatar/${myRef}">` : '👤'}<span class="cam">📷</span></button>`;
+
+  // ---------- 📷 صورة بالشات ----------
+  const form = document.getElementById('chat-form'), sendB = document.getElementById('btn-send-chat');
+  if (form && sendB) {
+    const ib = E('button', 'wg-imgbtn', '🖼️'); ib.type = 'button'; ib.id = 'wg-chat-img'; ib.title = 'ابعت صورة'; ib.setAttribute('aria-label', 'إرسال صورة');
+    sendB.parentNode.insertBefore(ib, sendB);
+    ib.addEventListener('click', () => pickFile(async (f) => {
+      let data;
+      try {
+        const im = await loadImg(f), [w, h] = dim(im), k = Math.min(1, 960 / Math.max(w, h));
+        const c = document.createElement('canvas'); c.width = Math.max(1, Math.round(w * k)); c.height = Math.max(1, Math.round(h * k));
+        const x = c.getContext('2d'); x.fillStyle = '#fff'; x.fillRect(0, 0, c.width, c.height); x.drawImage(im, 0, 0, c.width, c.height);
+        let q = 0.78; data = c.toDataURL('image/jpeg', q);
+        while (data.length > 450000 && q > 0.35) { q -= 0.1; data = c.toDataURL('image/jpeg', q); }
+        if (data.length > 450000) { const c2 = document.createElement('canvas'); c2.width = Math.round(c.width * .6); c2.height = Math.round(c.height * .6); c2.getContext('2d').drawImage(c, 0, 0, c2.width, c2.height); data = c2.toDataURL('image/jpeg', 0.6); }
+      } catch (e) { addChatMessage({ message: '⚠️ ما قدرت أقرأ هالصورة.', system: true }); return; }
+      confirmImage(data);
+    }));
+  }
+  let idlg = null;
+  function confirmImage(data) {
+    if (!idlg) idlg = mkTop('wg-img-dlg');
+    idlg.innerHTML = `<div class="wg-box" role="dialog" aria-modal="true" aria-label="إرسال صورة"><h2>🖼️ إرسال الصورة بالشات؟</h2><img class="wg-prev" alt=""><div class="wg-msg" aria-live="polite"></div><div class="wg-row"><button class="wg-b pri" data-k="ok" type="button">إرسال</button><button class="wg-b" data-k="x" type="button">إلغاء</button></div></div>`;
+    idlg.querySelector('img').src = data;
+    const msg = idlg.querySelector('.wg-msg');
+    idlg.onclick = (e) => {
+      const b = e.target.closest('[data-k]'); if (!b) { if (e.target === idlg) hide(idlg); return; }
+      if (b.dataset.k === 'x') { hide(idlg); return; }
+      b.disabled = true;
+      socket.emit('chat:image', { img: data }, (r) => {
+        if (r && r.ok) hide(idlg);
+        else { b.disabled = false; msg.textContent = r && r.reason === 'fast' ? 'استنى كم ثانية قبل ما تبعت صورة ثانية.' : r && r.reason === 'muted' ? 'ما بتقدر تكتب بالشات هلق.' : 'ما انبعتت الصورة، جرّب صورة ثانية.'; }
+      });
+    };
+    idlg.onkeydown = (e) => { if (e.key === 'Escape') hide(idlg); };
+    show(idlg);
+  }
+
+  // ---------- 📢 رسالة «شو الجديد» ----------
+  let WN = { on: false, ver: '' }, wnEl = null, wnTimer = null;
+  const WN_ITEMS = [
+    ['🖼️', 'أفتار لكل لاعب', 'اختار صورتك من جهازك من «الملف الشخصي» وبتظهر جنب اسمك بالشات وبملفك الشخصي وبشات المشاهدة. اللعبة بتاخد الصورة اللي بتختارها بس.'],
+    ['📷', 'صور بالشات', 'زر 🖼️ جنب خانة الكتابة لإرسال صورة، واضغط على أي صورة أو أفتار لتكبيرها.'],
+    ['⏸️', 'المشاهدة: تصغير', 'زر «تصغير» بيوقف الفيديو عندك وبيطلعك للقوائم، ولما ترجع بتكمل من نفس المكان. وإذا صاحب الغرفة طلع الغرفة بتضل شغالة للباقي.'],
+    ['🛡️', 'صلاحيات الأدمن الأساسي', 'بيقدر يحذف أي رسالة من الشات ويسكّر أي غرفة مشاهدة.']
+  ];
+  function maybeWn() {
+    if (!WN.on || !WN.ver) { if (wnEl && !WN.on) { clearInterval(wnTimer); hide(wnEl); } return; }
+    if (LS('wgWnSeen_' + WN.ver) === '1' || (wnEl && wnEl.classList.contains('wg-on'))) return;
+    const tryShow = () => {
+      if (!WN.on || LS('wgWnSeen_' + WN.ver) === '1') return;
+      if (document.querySelector('#nf-intro.nf-on, #nf-intro:popover-open')) { setTimeout(tryShow, 800); return; }
+      wnEl = wnEl || mkTop('wg-wn');
+      wnEl.innerHTML = `<div class="wg-box" role="alertdialog" aria-modal="true" aria-label="شو الجديد"><div class="wg-ic">🎉</div><h2>تحديث جديد باللعبة!</h2>
+        <div class="wg-wn-list">${WN_ITEMS.map(i => `<div><i>${i[0]}</i><span><b>${i[1]}</b><br>${i[2]}</span></div>`).join('')}</div>
+        <button class="wg-b pri" type="button" disabled>تابع (5)</button></div>`;
+      const b = wnEl.querySelector('button'); let n = 5;
+      wnEl.onkeydown = (e) => { if (e.key === 'Escape') e.preventDefault(); };
+      show(wnEl); b.focus();
+      clearInterval(wnTimer);
+      wnTimer = setInterval(() => { n--; if (n > 0) b.textContent = `تابع (${n})`; else { clearInterval(wnTimer); b.disabled = false; b.textContent = 'تمام، فهمت ✔'; b.focus(); } }, 1000);
+      b.onclick = () => { if (b.disabled) return; LS('wgWnSeen_' + WN.ver, '1'); clearInterval(wnTimer); hide(wnEl); };
+    };
+    setTimeout(tryShow, 1500);
+  }
+  socket.on('whatsnew:state', (d) => { WN = Object.assign({ on: false, ver: '' }, d || {}); maybeWn(); });
+
+  // قسم الأدمن الأساسي
+  let wnAdmOn = true;
+  const nsec = document.getElementById('notify-section');
+  if (nsec) {
+    nsec.insertAdjacentHTML('afterend', `<section class="admin-section" id="wn-section" style="display:none">
+      <div class="section-header"><div class="section-title"><span class="sec-icon">📢</span><h3>رسالة «شو الجديد»</h3></div></div>
+      <p class="section-hint">الرسالة اللي بتطلع لكل لاعب أول ما يفتح اللعبة بعد التحديث (ما بيقدر يسكّرها قبل 5 ثواني). لما تطفيها ما بتظهر لحدا.</p>
+      <div class="global-actions-grid"><button id="adm-wn-toggle" class="btn-action"><span class="btn-icon">📢</span><span class="btn-label">إظهار رسالة التحديث</span></button></div></section>`);
+    const sec = document.getElementById('wn-section'), tg = document.getElementById('adm-wn-toggle');
+    const paint = () => { tg.classList.toggle('led-on', wnAdmOn); tg.classList.toggle('led-off', !wnAdmOn); };
+    paint();
+    tg.addEventListener('click', () => { wnAdmOn = !wnAdmOn; paint(); socket.emit('admin:whatsnew:set', { on: wnAdmOn }); });
+    socket.on('admin:whatsnew_state', (d) => { if (d) { wnAdmOn = !!d.on; paint(); } });
+    setInterval(() => { sec.style.display = (window.__isOwner && window.__isOwner()) ? '' : 'none'; }, 1200);
+  }
 })();
