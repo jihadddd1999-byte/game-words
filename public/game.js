@@ -5161,7 +5161,7 @@ socket.on('gate:approved', (d) => {
   const css = document.createElement('style');
   css.textContent = `
   .wg-av { display: inline-block; vertical-align: middle; border-radius: 50%; object-fit: cover; background: #1b2233; border: 1.5px solid rgba(255,255,255,.28); box-shadow: 0 1px 4px rgba(0,0,0,.45); cursor: zoom-in; flex: none; }
-  .wg-av-chat { width: 32px; height: 32px; margin: 0 0 0 7px; }
+  .wg-av-chat { width: 64px; height: 64px; margin: 0 0 0 7px; }
   .wg-av-watch { width: 26px; height: 26px; margin: 0 0 0 6px; }
   .wg-av-prof { width: 64px; height: 64px; border-width: 2px; }
   .wg-prof-av { display: flex; align-items: center; gap: 12px; min-width: 0; }
