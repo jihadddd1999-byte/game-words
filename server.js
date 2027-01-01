@@ -123,7 +123,7 @@ async function loadAvatars() {
     avatars.set(tk, { v: Number(a.v) || 1, m: im.mime, d: im.b64, ts: Number(a.ts) || 0, buf: im.buf }); avByKey.set(avKeyOf(tk), tk);
   });
 }
-const wn = { on: true, ver: 'u20261230' };        // رسالة «شو الجديد»: الأدمن الأساسي بيقدر يطفيها
+const wn = { on: true, ver: 'u20261231' };        // رسالة «شو الجديد»: الأدمن الأساسي بيقدر يطفيها
 const wnState = () => ({ on: wn.on, ver: wn.ver });
 let chatSeq = Date.now();
 
@@ -1742,9 +1742,9 @@ app.get('/notify-sw.js', (req, res) => {
 // 📺 المشاهدة: غرف مشاهدة يوتيوب (3 غرف كحد أقصى، لكل غرفة فيديو واحد)
 //   - صاحب الغرفة بيتحكم بالتشغيل والإيقاف والتقديم والباقي بيتابعوا معه بنفس اللحظة
 //   - صاحب الغرفة بيطرد أي حدا أو بيسكّر الغرفة، والشات جوّاها خاص بأعضائها بس
-//   - الغرفة بتضل شغالة حتى لو صاحبها طلع (طالما في حدا فيها)، وبتتسكّر لحالها لما تفضى 30 ثانية
+//   - الغرفة بتضل شغالة حتى لو صاحبها طلع (طالما في حدا فيها)، وبتتسكّر لحالها لما تفضى 15 دقيقة
 // ==========================================================================
-const WT_MAX_ROOMS = 3, WT_GRACE = 30000, WT_CHAT_KEEP = 40, WT_MAX_MEMBERS = 60;
+const WT_MAX_ROOMS = 3, WT_GRACE = 15 * 60 * 1000, WT_CHAT_KEEP = 40, WT_MAX_MEMBERS = 60;
 const wtRooms = new Map();            // id -> غرفة
 const wtOf = new Map();               // socket.id -> id الغرفة
 const wtLast = new Map();             // `${نوع}:${tokenHash}` -> آخر وقت (حماية من الإزعاج)
@@ -1774,6 +1774,7 @@ function wtRemove(sid) {
   r.members.delete(sid);
   // الغرفة بتضل شغالة طالما في حدا فيها (حتى لو صاحبها طلع). لما تفضى بنعطيها مهلة وبعدها بتنسكّر
   if (r.members.size === 0) {
+    r.state = { t: wtNow(r), playing: false, at: Date.now() };   // آخر واحد طلع: بنثبّت مكان الفيديو لحد ما يرجع حدا
     clearTimeout(r.timer);
     r.timer = setTimeout(() => wtClose(r, 'owner_left'), WT_GRACE);
   }
@@ -1788,7 +1789,7 @@ function wtAnnounce(r, p) {
   }
 }
 function wtOnJoin(socket, p) {
-  socket.emit('watch:rooms', wtRoomsFor(p));      // صاحب الغرفة لو رجع بيشوفها بالقائمة وبيفتحها خلال 30 ثانية
+  socket.emit('watch:rooms', wtRoomsFor(p));      // صاحب الغرفة لو رجع بيشوفها بالقائمة وبيفتحها خلال 15 دقيقة
 }
 
 // 🎮 الألعاب المتنوعة (شطرنج وإكس أو) في ملف مستقل: games-server.js
